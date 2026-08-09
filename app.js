@@ -2,6 +2,7 @@ import { preloadAssets } from "./assets.js";
 import { SandAudio } from "./audio.js";
 import {
   BUILDINGS,
+  PLAYER_GOALS,
   RAID_INTENTS,
   SandFrontGame,
   VIEW_H_MAX,
@@ -16,6 +17,7 @@ import {
   drawBoom,
   drawBuilding,
   drawGhost,
+  drawAttackTargetLines,
   drawHudChrome,
   drawParticle,
   drawProduction,
@@ -55,6 +57,9 @@ const buildBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
 const intentBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-intent]")
 );
+const goalBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
+  document.querySelectorAll("[data-goal]")
+);
 const countBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-count]")
 );
@@ -74,6 +79,13 @@ const INTENT_ICO = {
   intercept: ICO.intercept,
   scout: ICO.scout,
   air: ICO.air,
+};
+
+/** @type {Record<string, () => string>} */
+const GOAL_ICO = {
+  explore: ICO.explore,
+  attack: ICO.attack,
+  defend: ICO.defend,
 };
 
 let lastTs = 0;
@@ -274,6 +286,19 @@ function syncUi() {
   hudReady?.classList.toggle("is-hidden", !showReady);
   hudResult?.classList.toggle("is-hidden", !showResult);
   hudPlay?.classList.toggle("is-hidden", !playing);
+  // inert: no focus／click／tooltip while opacity-0 (CSS alone can't stop .fab hit-testing)
+  if (hudReady) {
+    hudReady.inert = !showReady;
+    hudReady.setAttribute("aria-hidden", showReady ? "false" : "true");
+  }
+  if (hudResult) {
+    hudResult.inert = !showResult;
+    hudResult.setAttribute("aria-hidden", showResult ? "false" : "true");
+  }
+  if (hudPlay) {
+    hudPlay.inert = !playing;
+    hudPlay.setAttribute("aria-hidden", playing ? "false" : "true");
+  }
   if (!playing) {
     clearHudTimers();
     hudPlay?.classList.remove("is-away", "is-dim");
@@ -364,13 +389,29 @@ function syncUi() {
     btn.setAttribute("aria-label", meta.name);
   }
 
+  for (const btn of goalBtns) {
+    const goal = /** @type {import('./game.js').PlayerGoal} */ (btn.dataset.goal);
+    const meta = PLAYER_GOALS[goal];
+    const ico = GOAL_ICO[goal] || ICO.attack;
+    setIconHtml(btn, `g:${goal}`, ico());
+    btn.classList.toggle("is-active", game.playerGoal === goal);
+    // Strategy stays player-directed even while logistics is hosted (TD commander seat).
+    btn.disabled = !playing;
+    btn.title = meta ? `${meta.name}· ${meta.blurb}` : goal;
+    btn.setAttribute("aria-label", meta?.name ?? goal);
+  }
+
   const builds = document.querySelector(".dock-builds");
   const intents = document.querySelector(".dock-intents");
+  const goals = document.querySelector(".dock-goals");
   if (builds instanceof HTMLElement) {
     builds.style.opacity = game.hosted && playing ? "0.35" : "";
   }
   if (intents instanceof HTMLElement) {
     intents.style.opacity = game.hosted && playing ? "0.35" : "";
+  }
+  if (goals instanceof HTMLElement) {
+    goals.style.opacity = "";
   }
 }
 
@@ -440,6 +481,7 @@ function draw() {
       drawBuilding(ctx, b, game);
     }
     drawProduction(ctx, game);
+    drawAttackTargetLines(ctx, game);
     // Ground first, flyers on top
     for (const u of game.units) {
       if (u.domain === "air") continue;
@@ -768,6 +810,17 @@ for (const btn of intentBtns) {
     await audio.unlock();
     const intent = /** @type {import('./game.js').RaidIntent} */ (btn.dataset.intent);
     game.setRaidIntent(intent);
+    setStatus(game.message);
+    syncUi();
+    showHudControls();
+  });
+}
+
+for (const btn of goalBtns) {
+  btn.addEventListener("click", async () => {
+    await audio.unlock();
+    const goal = /** @type {import('./game.js').PlayerGoal} */ (btn.dataset.goal);
+    game.setPlayerGoal(goal);
     setStatus(game.message);
     syncUi();
     showHudControls();

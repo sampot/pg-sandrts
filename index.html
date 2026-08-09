@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta
       name="description"
-      content="沙丘戰線：大地圖自由佈局塔防；指揮部被毀即出局；單輛出擊交戰全交 AI。"
+      content="沙丘戰線：大地圖自由佈局塔防；指揮部被毀即出局；玩家定戰略與生產，部隊待命調度交戰交 AI。"
     />
     <title>沙丘戰線</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -133,7 +133,30 @@
                     aria-label="兵營"
                   ></button>
                 </div>
-                <div class="dock-intents" role="group" aria-label="出擊意圖">
+                <div class="dock-goals" role="group" aria-label="戰略目標">
+                  <button
+                    type="button"
+                    class="fab chip goal fab-icon"
+                    data-goal="explore"
+                    title="探索"
+                    aria-label="探索"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip goal fab-icon is-active"
+                    data-goal="attack"
+                    title="攻擊"
+                    aria-label="攻擊"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip goal fab-icon"
+                    data-goal="defend"
+                    title="防守"
+                    aria-label="防守"
+                  ></button>
+                </div>
+                <div class="dock-intents" role="group" aria-label="生產車種">
                   <button
                     type="button"
                     class="fab chip intent fab-icon is-active"
@@ -198,16 +221,17 @@
       <details class="more">
         <summary>說明</summary>
         <p class="hint">
-          指揮部如象棋之將：被毀即出局，無法重建。拖移探索；迷霧外須派出偵查或部隊才會揭示。
-          設施與出擊單位皆需建造／生產時間；完工前設施不運作、不提供視野。單位於指揮部旁空地完工出場。設施不可緊鄰（含斜線）。地板須已探索且連通指揮部。本版本機＋AI，非連線。
+          指揮部如象棋之將：被毀即出局。本作是自由佈局塔防強化版：你管後勤與戰略目標，部隊由指揮 AI
+          調度待命單位分波出擊（敵方相同；會記失敗改線／換敵、側翼進攻、波間偵察）。待命在基地外圍協防並離開地板以免擋建設。託管＝只代打後勤，戰略仍可自選。迷霧外須派出偵查才會揭示。本版本機＋AI，非連線。
         </p>
         <ul>
           <li><strong>暫停</strong>：對局中按暫停鈕或空白鍵</li>
-          <li><strong>建設</strong>：地板／防禦塔／飛彈塔／採收站／兵營（各有施工時間）</li>
-          <li><strong>意圖</strong>：襲／攔／偵／空——下單後於指揮部旁生產，完成才出場</li>
+          <li><strong>戰略</strong>：探索／攻擊／防守——後勤偏好與波次編隊共用（託管時仍可切換）</li>
+          <li><strong>後勤·建設</strong>：地板／防禦塔（對地）／飛彈塔（近程防空）／採收站／兵營</li>
+          <li><strong>後勤·生產</strong>：襲／攔／偵／空——下單後於指揮部旁生產，完成加入待命池；新波次優先產新車補足，每方最多 25 台行動單位</li>
           <li>施工中可被攻擊；兵營可縮短出擊冷卻與生產時間</li>
-          <li><strong>出擊／回營／定位</strong>：單輛出發、回本營、鏡頭跳至已探敵營</li>
-          <li>香料斑上採收加成；同區採收站效益遞減</li>
+          <li><strong>出擊／回營／定位</strong>：下單生產、回本營鏡頭、跳至已探敵營</li>
+          <li>香料斑會枯竭（依 2–4 方調整储量，約 15 分鐘採盡）；同區採收遞減</li>
         </ul>
       </details>
     </main>

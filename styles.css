@@ -201,7 +201,14 @@ main {
 
 .hud-panel.is-hidden {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+}
+
+/* Children keep .fab { pointer-events:auto } — must kill hit-testing while ghosted */
+.hud-panel.is-hidden,
+.hud-panel.is-hidden * {
+  pointer-events: none !important;
 }
 
 /* Result: mid-upper — clear of new-game setup modal */
@@ -300,7 +307,13 @@ main {
 
 .hud-play.is-hidden {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+}
+
+.hud-play.is-hidden,
+.hud-play.is-hidden * {
+  pointer-events: none !important;
 }
 
 .hud-corner {
@@ -328,9 +341,16 @@ main {
 }
 
 .dock-builds,
+.dock-goals,
+.dock-intents,
 .dock-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.3rem;
+}
+
+.dock-goals .fab.chip.is-active {
+  outline: 2px solid color-mix(in srgb, var(--accent, #c4a35a) 70%, transparent);
 }
 
 /* Dim while interacting with map */
@@ -452,6 +472,8 @@ main {
   }
 
   .dock-builds,
+  .dock-goals,
+  .dock-intents,
   .dock-actions {
     flex: 0 1 auto;
   }

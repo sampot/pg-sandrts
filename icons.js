@@ -110,6 +110,21 @@ export const ICO = {
       `<circle cx="12" cy="12" r="3" ${stroke}/><path ${stroke} d="M12 3v2M12 19v2M3 12h2M19 12h2"/><circle cx="12" cy="12" r="7" ${stroke}/>`,
       "鏡頭偵查",
     ),
+  explore: () =>
+    svg(
+      `<circle cx="10" cy="11" r="3.5" ${stroke}/><path ${stroke} d="M13 14l5 5M4 4l3 1M4 8l2-.5"/><path ${stroke} d="M17 6h3v3"/>`,
+      "探索",
+    ),
+  attack: () =>
+    svg(
+      `<path ${stroke} d="M5 19l9-9M14 5l5 5-9 9H5v-5z"/><path ${stroke} d="M16 4l4 4"/><path ${stroke} d="M4 12h3M8 8v3"/>`,
+      "攻擊",
+    ),
+  defend: () =>
+    svg(
+      `<path ${stroke} d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><path ${stroke} d="M8 12h8M12 9v6"/>`,
+      "防守",
+    ),
   players: (n) =>
     svg(
       `<text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor" font-family="system-ui,sans-serif">${n}</text>`,

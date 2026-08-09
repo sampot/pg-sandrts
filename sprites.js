@@ -18,9 +18,38 @@ import {
   ROWS,
   SILO_MAX_RANGE,
   SILO_MIN_RANGE,
+  TURRET_RANGE,
   WORLD_H,
   WORLD_W,
+  unitTaskLabel,
 } from "./game.js";
+
+/**
+ * Tiny task chip above a unit (world space; caller already at unit origin or absolute).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {import('./game.js').Unit} u
+ * @param {import('./game.js').SandFrontGame | undefined} game
+ * @param {number} [yOff] offset above the hull
+ */
+function drawUnitTaskTag(ctx, u, game, yOff = -16) {
+  if (!game || u.side !== game.you) return;
+  const label = unitTaskLabel(u);
+  const ink = game.factions[u.side]?.ink ?? "#e8d5a8";
+  ctx.save();
+  ctx.font = "600 8px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const tw = Math.max(18, ctx.measureText(label).width + 6);
+  const th = 10;
+  const x = 0;
+  const y = yOff;
+  ctx.fillStyle = "rgba(18, 12, 6, 0.72)";
+  roundRect(ctx, x - tw / 2, y - th / 2, tw, th, 2);
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.fillText(label, x, y + 0.5);
+  ctx.restore();
+}
 
 /**
  * Top status bar — drawn in screen space, outside camera shake.
@@ -60,32 +89,26 @@ export function drawBackground(ctx, game) {
   // Camera transform
   ctx.translate(-game.camX, HUD_H - game.camY);
 
-  // Desert fill
-  const g = ctx.createLinearGradient(0, 0, 0, WORLD_H);
-  g.addColorStop(0, "#c4a574");
-  g.addColorStop(0.45, "#d2b48c");
-  g.addColorStop(1, "#b8956a");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-
-  // Sparse dunes
-  ctx.fillStyle = "rgba(140, 100, 60, 0.16)";
-  for (let i = 0; i < 18; i++) {
-    const y = ((i * 97) % WORLD_H) + Math.sin(game.time * 0.15 + i) * 6;
-    const x0 = (i * 131) % WORLD_W;
-    ctx.beginPath();
-    ctx.moveTo(x0 - 80, y);
-    ctx.quadraticCurveTo(x0 + 120, y - 36, x0 + 280, y + 8);
-    ctx.quadraticCurveTo(x0 + 400, y + 40, x0 + 520, y);
-    ctx.lineTo(x0 + 520, y + 50);
-    ctx.lineTo(x0 - 80, y + 50);
-    ctx.fill();
-  }
-
   const c0 = Math.max(0, Math.floor(game.camX / CELL) - 1);
   const r0 = Math.max(0, Math.floor(game.camY / CELL) - 1);
   const c1 = Math.min(COLS - 1, Math.ceil((game.camX + vw) / CELL) + 1);
   const r1 = Math.min(ROWS - 1, Math.ceil((game.camY + vh) / CELL) + 1);
+
+  // Seamless baked terrain (sand＋shelves＋mesa＋fringe＋AO). Fallback if bake missing.
+  if (game.terrainBake) {
+    ctx.drawImage(game.terrainBake, 0, 0);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, WORLD_H);
+    g.addColorStop(0, "#c4a574");
+    g.addColorStop(0.45, "#d2b48c");
+    g.addColorStop(1, "#b8956a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    for (const o of game.obstacles) {
+      if (o.col < c0 - 1 || o.col > c1 + 1 || o.row < r0 - 1 || o.row > r1 + 1) continue;
+      drawObstacle(ctx, o, game.time);
+    }
+  }
 
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
@@ -98,22 +121,24 @@ export function drawBackground(ctx, game) {
         if (f && (seen || owner === game.you)) {
           drawBaseFloor(ctx, x, y, f, owner === game.you, game.isFloorPad(c, r));
         }
-      } else if (seen) {
-        ctx.fillStyle = "rgba(90, 60, 30, 0.06)";
-        ctx.fillRect(x, y, CELL, CELL);
       }
       if (seen && game.isSpiceCell(c, r)) {
+        const rich =
+          typeof game.spiceRichness === "function" ? game.spiceRichness(c, r) : 1;
         const cx = x + CELL / 2;
         const cy = y + CELL / 2;
-        const pulse = 0.22 + 0.06 * Math.sin(game.time * 3 + c * 0.4 + r * 0.3);
+        const pulse =
+          (0.12 + 0.16 * rich) * (0.85 + 0.15 * Math.sin(game.time * 3 + c * 0.4 + r * 0.3));
         ctx.fillStyle = `rgba(212, 160, 23, ${pulse})`;
         ctx.beginPath();
-        ctx.arc(cx, cy, CELL * 0.28, 0, Math.PI * 2);
+        ctx.arc(cx, cy, CELL * (0.18 + 0.12 * rich), 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = "rgba(255, 220, 120, 0.35)";
-        ctx.beginPath();
-        ctx.arc(cx - 2, cy - 2, CELL * 0.1, 0, Math.PI * 2);
-        ctx.fill();
+        if (rich > 0.35) {
+          ctx.fillStyle = `rgba(255, 220, 120, ${0.15 + 0.25 * rich})`;
+          ctx.beginPath();
+          ctx.arc(cx - 2, cy - 2, CELL * 0.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       if (!seen) {
         ctx.fillStyle = "rgba(18, 12, 8, 0.62)";
@@ -141,28 +166,17 @@ export function drawBackground(ctx, game) {
     }
   }
 
-  // Natural obstacles (rocks／mesas) — ground blockers
-  for (const o of game.obstacles) {
-    if (o.col < c0 - 1 || o.col > c1 + 1 || o.row < r0 - 1 || o.row > r1 + 1) continue;
-    if (!game.isRevealed(o.col, o.row)) continue;
-    drawObstacle(ctx, o, game.time);
-  }
-
-  ctx.strokeStyle = "rgba(80, 50, 20, 0.1)";
+  // Soft play-grid only on walkable sand (never cuts raised terrain)
+  ctx.strokeStyle = "rgba(80, 50, 20, 0.06)";
   ctx.lineWidth = 1;
-  for (let c = c0; c <= c1 + 1; c++) {
-    const x = c * CELL;
-    ctx.beginPath();
-    ctx.moveTo(x, r0 * CELL);
-    ctx.lineTo(x, (r1 + 1) * CELL);
-    ctx.stroke();
-  }
-  for (let r = r0; r <= r1 + 1; r++) {
-    const y = r * CELL;
-    ctx.beginPath();
-    ctx.moveTo(c0 * CELL, y);
-    ctx.lineTo((c1 + 1) * CELL, y);
-    ctx.stroke();
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      if (game.height?.[r * COLS + c] >= 1) continue;
+      if (!game.isRevealed(c, r)) continue;
+      const x = c * CELL;
+      const y = r * CELL;
+      ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
+    }
   }
 
   // Zone labels (own always; foes only if revealed)
@@ -281,9 +295,21 @@ function drawMinimap(ctx, game) {
   }
 
   ctx.fillStyle = "rgba(40, 28, 16, 0.75)";
-  for (const o of game.obstacles) {
-    if (!game.isRevealed(o.col, o.row)) continue;
-    ctx.fillRect(mx + o.col * CELL * sx, my + o.row * CELL * sy, Math.max(1, CELL * sx), Math.max(1, CELL * sy));
+  if (game.height) {
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (game.height[r * COLS + c] < 1) continue;
+        if (!game.isRevealed(c, r)) continue;
+        ctx.fillStyle =
+          game.height[r * COLS + c] >= 2 ? "rgba(60, 42, 22, 0.9)" : "rgba(40, 28, 16, 0.75)";
+        ctx.fillRect(mx + c * CELL * sx, my + r * CELL * sy, Math.max(1, CELL * sx), Math.max(1, CELL * sy));
+      }
+    }
+  } else {
+    for (const o of game.obstacles) {
+      if (!game.isRevealed(o.col, o.row)) continue;
+      ctx.fillRect(mx + o.col * CELL * sx, my + o.row * CELL * sy, Math.max(1, CELL * sx), Math.max(1, CELL * sy));
+    }
   }
 
   // camera rect
@@ -389,25 +415,26 @@ export function drawGhost(ctx, game) {
       ctx.stroke();
       return;
     } else if (game.buildPick === "silo") {
-      // Dead zone + engagement ring (long-range only)
+      // Short-range AA envelope
       ctx.beginPath();
       ctx.arc(cx, cy, SILO_MAX_RANGE, 0, Math.PI * 2);
-      ctx.arc(cx, cy, SILO_MIN_RANGE, 0, Math.PI * 2, true);
-      ctx.fillStyle = g.ok ? "rgba(124, 92, 191, 0.12)" : "rgba(200, 60, 40, 0.1)";
-      ctx.fill("evenodd");
-      ctx.strokeStyle = g.ok ? "rgba(167, 139, 250, 0.55)" : "rgba(160, 40, 30, 0.45)";
+      ctx.fillStyle = g.ok ? "rgba(124, 92, 191, 0.14)" : "rgba(200, 60, 40, 0.1)";
+      ctx.fill();
+      ctx.strokeStyle = g.ok ? "rgba(167, 139, 250, 0.6)" : "rgba(160, 40, 30, 0.45)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(cx, cy, SILO_MAX_RANGE, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, SILO_MIN_RANGE, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (SILO_MIN_RANGE > 4) {
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, SILO_MIN_RANGE, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     } else if (game.buildPick === "turret") {
       ctx.beginPath();
-      ctx.arc(cx, cy, 104, 0, Math.PI * 2);
+      ctx.arc(cx, cy, TURRET_RANGE, 0, Math.PI * 2);
       ctx.strokeStyle = g.ok ? "rgba(80, 160, 100, 0.45)" : "rgba(160, 40, 30, 0.4)";
       ctx.lineWidth = 1.25;
       ctx.stroke();
@@ -420,66 +447,152 @@ export function drawGhost(ctx, game) {
 }
 
 /**
+ * Cardinal autotile bits on Obstacle.mask: N=1 E=2 S=4 W=8 (same-kind neighbor).
  * @param {CanvasRenderingContext2D} ctx
  * @param {import('./game.js').Obstacle} o
  * @param {number} time
  */
 function drawObstacle(ctx, o, time) {
-  const x = o.col * CELL + CELL / 2;
-  const y = o.row * CELL + CELL / 2;
+  const x = o.col * CELL;
+  const y = o.row * CELL;
+  const m = o.mask ?? 0;
+  const n = (m & 1) !== 0;
+  const e = (m & 2) !== 0;
+  const s = (m & 4) !== 0;
+  const w = (m & 8) !== 0;
+  const links = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+  const insetN = n ? 0 : 3;
+  const insetE = e ? 0 : 3;
+  const insetS = s ? 0 : 3;
+  const insetW = w ? 0 : 3;
+
   ctx.save();
-  ctx.translate(x, y);
   if (o.kind === "crater") {
-    ctx.fillStyle = "rgba(60, 42, 28, 0.55)";
+    // Multi-cell depression: shared bowl, rim only on exposed edges
+    const pad = 1;
+    ctx.fillStyle = links >= 2 ? "rgba(52, 36, 22, 0.62)" : "rgba(60, 42, 28, 0.55)";
     ctx.beginPath();
-    ctx.ellipse(0, 2, CELL * 0.42, CELL * 0.28, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      x + CELL / 2,
+      y + CELL / 2 + 1,
+      CELL * (0.42 - (links ? 0.04 : 0)),
+      CELL * (0.3 - (links ? 0.02 : 0)),
+      0,
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
-    ctx.strokeStyle = "rgba(40, 28, 16, 0.5)";
-    ctx.stroke();
+    ctx.strokeStyle = "rgba(30, 20, 12, 0.45)";
+    ctx.lineWidth = 1.5;
+    if (!n) {
+      ctx.beginPath();
+      ctx.moveTo(x + pad + insetW, y + 5);
+      ctx.lineTo(x + CELL - pad - insetE, y + 5);
+      ctx.stroke();
+    }
+    if (!s) {
+      ctx.beginPath();
+      ctx.moveTo(x + pad + insetW, y + CELL - 4);
+      ctx.lineTo(x + CELL - pad - insetE, y + CELL - 4);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(20, 12, 8, 0.22)";
+    ctx.fillRect(x + 6, y + 7, CELL - 12, CELL - 12);
   } else if (o.kind === "mesa") {
-    ctx.fillStyle = "#8a6a3e";
-    roundRect(ctx, -CELL * 0.4, -CELL * 0.22, CELL * 0.8, CELL * 0.5, 3);
+    // Contiguous plateau: fill merges across linked cells; cliffs on open sides
+    const bodyX = x + insetW;
+    const bodyY = y + insetN;
+    const bodyW = CELL - insetW - insetE;
+    const bodyH = CELL - insetN - insetS;
+    ctx.fillStyle = "#6e5230";
+    ctx.fillRect(bodyX, bodyY + 4, bodyW, Math.max(4, bodyH - 4));
+    // Plateau top
+    ctx.fillStyle = links === 4 ? "#c4a46a" : "#b8955a";
+    roundRect(ctx, bodyX, bodyY, bodyW, Math.max(8, bodyH * 0.62), links === 4 ? 0 : 2);
     ctx.fill();
-    ctx.fillStyle = "#b8955a";
-    roundRect(ctx, -CELL * 0.32, -CELL * 0.38, CELL * 0.64, CELL * 0.28, 2);
-    ctx.fill();
-    ctx.fillStyle = "rgba(0,0,0,0.18)";
-    ctx.fillRect(-CELL * 0.28, -CELL * 0.1, CELL * 0.56, 3);
-  } else {
-    // rock pile
-    ctx.fillStyle = "#6b5340";
-    ctx.beginPath();
-    ctx.moveTo(-10, 6);
-    ctx.lineTo(-4, -8);
-    ctx.lineTo(6, -6);
-    ctx.lineTo(11, 5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#8a7260";
-    ctx.beginPath();
-    ctx.ellipse(-2 + (o.variant % 3), 1, 6, 4.5, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#5a4638";
-    ctx.beginPath();
-    ctx.ellipse(5, 3, 5, 3.5, -0.3, 0, Math.PI * 2);
-    ctx.fill();
-    // Occasional scrub
-    if (o.variant === 1) {
-      const tree = getAsset("obstacles/treeSmall.png");
-      if (tree) {
-        ctx.globalAlpha = 0.85;
-        ctx.drawImage(tree, -6, -14, 14, 16);
-        ctx.globalAlpha = 1;
+    // Dirt grain on larger interiors
+    if (links >= 3) {
+      const dirt = getAsset("obstacles/dirt.png");
+      if (dirt) {
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.drawImage(dirt, bodyX, bodyY, bodyW, Math.max(8, bodyH * 0.62));
+        ctx.restore();
       }
     }
-  }
-  // Heat shimmer hint on mesa
-  if (o.kind === "mesa") {
-    ctx.strokeStyle = `rgba(255,220,160,${0.08 + 0.06 * Math.sin(time * 2 + o.col)})`;
-    ctx.beginPath();
-    ctx.moveTo(-8, -10);
-    ctx.quadraticCurveTo(0, -16, 8, -10);
-    ctx.stroke();
+    // Cliff faces (only where no same-kind neighbor)
+    ctx.fillStyle = "#5a4228";
+    if (!s) ctx.fillRect(bodyX, y + CELL - insetS - 5, bodyW, 5);
+    if (!e) ctx.fillRect(x + CELL - insetE - 4, bodyY + 3, 4, bodyH - 3);
+    if (!w) ctx.fillRect(bodyX, bodyY + 3, 3, bodyH - 3);
+    // Top rim highlight on exposed north
+    if (!n) {
+      ctx.fillStyle = "rgba(255, 230, 180, 0.28)";
+      ctx.fillRect(bodyX + 1, bodyY, bodyW - 2, 2);
+    }
+    // Seam shadow against linked neighbors (reads as one mass, not tile grid)
+    ctx.fillStyle = "rgba(40, 28, 14, 0.12)";
+    if (e) ctx.fillRect(x + CELL - 1, bodyY + 2, 1, bodyH * 0.55);
+    if (s) ctx.fillRect(bodyX + 2, y + CELL - 1, bodyW - 4, 1);
+    if (o.variant === 0 && links >= 2 && !n) {
+      ctx.strokeStyle = `rgba(255,220,160,${0.07 + 0.05 * Math.sin(time * 2 + o.blobId)})`;
+      ctx.beginPath();
+      ctx.moveTo(bodyX + 4, bodyY - 2);
+      ctx.quadraticCurveTo(x + CELL / 2, bodyY - 7, bodyX + bodyW - 4, bodyY - 2);
+      ctx.stroke();
+    }
+  } else {
+    // Rock field: merge into rubble shelves when linked; lone cells stay as piles
+    if (links === 0) {
+      ctx.translate(x + CELL / 2, y + CELL / 2);
+      ctx.fillStyle = "#6b5340";
+      ctx.beginPath();
+      ctx.moveTo(-10, 6);
+      ctx.lineTo(-4, -8);
+      ctx.lineTo(6, -6);
+      ctx.lineTo(11, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#8a7260";
+      ctx.beginPath();
+      ctx.ellipse(-2 + (o.variant % 3), 1, 6, 4.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#5a4638";
+      ctx.beginPath();
+      ctx.ellipse(5, 3, 5, 3.5, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      if (o.variant === 1) {
+        const tree = getAsset("obstacles/treeSmall.png");
+        if (tree) {
+          ctx.globalAlpha = 0.85;
+          ctx.drawImage(tree, -6, -14, 14, 16);
+          ctx.globalAlpha = 1;
+        }
+      }
+    } else {
+      const bx = x + insetW * 0.5;
+      const by = y + insetN * 0.5;
+      const bw = CELL - insetW * 0.5 - insetE * 0.5;
+      const bh = CELL - insetN * 0.5 - insetS * 0.5;
+      ctx.fillStyle = "#6b5340";
+      roundRect(ctx, bx + 1, by + 3, bw - 2, bh - 4, links >= 3 ? 1 : 3);
+      ctx.fill();
+      ctx.fillStyle = "#8a7260";
+      roundRect(ctx, bx + 2, by + 1, bw - 4, bh * 0.55, 2);
+      ctx.fill();
+      ctx.fillStyle = "#5a4638";
+      if (!s) ctx.fillRect(bx + 2, y + CELL - insetS - 4, bw - 4, 4);
+      if (!e) ctx.fillRect(x + CELL - insetE - 3, by + 4, 3, bh - 6);
+      // Occasional scrub on blob rim
+      if (o.variant === 1 && links <= 2) {
+        const tree = getAsset("obstacles/treeSmall.png");
+        if (tree) {
+          ctx.globalAlpha = 0.8;
+          ctx.drawImage(tree, x + CELL / 2 - 6, y + 2, 13, 15);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
   }
   ctx.restore();
 }
@@ -875,6 +988,149 @@ function drawRollingTracks(ctx, s, hullW, hullH, phase) {
   }
 }
 
+/**
+ * Draw one destination line (world space).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {import('./game.js').Unit} u
+ * @param {number} tx
+ * @param {number} ty
+ * @param {'strike'|'scout'|'chase'|'guard'|'rally'} style
+ * @param {number} time
+ */
+function drawOneTargetLine(ctx, u, tx, ty, style, time) {
+  const dx = tx - u.x;
+  const dy = ty - u.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 22) return;
+
+  const ink =
+    style === "strike"
+      ? "#e11d48" // 攻擊 — red
+      : style === "chase"
+        ? "#f59e0b" // 協防追擊 — amber
+        : style === "scout"
+          ? "#38bdf8" // 探索 — sky
+          : style === "rally"
+            ? "#c084fc" // 調度 — violet
+            : "#fbbf24"; // 待命／行進 — gold
+  const arrowTip = style === "strike" || style === "chase";
+  const pulse = 0.35 + 0.2 * Math.sin(time * 4 + u.id);
+  const aMul = arrowTip ? 1 : 0.78;
+  const nx = dx / len;
+  const ny = dy / len;
+  const tip = arrowTip ? 12 : 8;
+  const x0 = u.x + nx * 10;
+  const y0 = u.y + ny * 10;
+  const x1 = tx - nx * tip;
+  const y1 = ty - ny * tip;
+
+  ctx.save();
+  ctx.strokeStyle = hexAlpha(ink, (0.34 + pulse * 0.36) * aMul);
+  ctx.lineWidth = arrowTip ? 1.5 : 1.25;
+  ctx.setLineDash(
+    style === "scout" ? [4, 6] : style === "guard" || style === "rally" ? [6, 5] : [5, 5],
+  );
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const ang = Math.atan2(ny, nx);
+  ctx.fillStyle = hexAlpha(ink, (0.58 + pulse * 0.28) * aMul);
+  if (arrowTip) {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - Math.cos(ang - 0.45) * 7, y1 - Math.sin(ang - 0.45) * 7);
+    ctx.lineTo(x1 - Math.cos(ang + 0.45) * 7, y1 - Math.sin(ang + 0.45) * 7);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = hexAlpha(ink, 0.42 * aMul);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Line from each moving own-side unit to its destination(s).
+ * Attack: red → enemy, and gold → current march (flank／stand) when both apply.
+ * Parked standby units are skipped.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {import('./game.js').SandFrontGame} game
+ */
+export function drawAttackTargetLines(ctx, game) {
+  if (game.status !== "playing") return;
+  for (const u of game.units) {
+    if (u.hp <= 0 || u.side !== game.you) continue;
+    if (u.musterHold) continue;
+
+    const dir = u.directive;
+    const wp =
+      typeof game._directiveWaypoint === "function"
+        ? game._directiveWaypoint(u)
+        : dir
+          ? { x: dir.x, y: dir.y }
+          : null;
+    const chase =
+      typeof game._resolveTarget === "function" ? game._resolveTarget(u) : null;
+    const enRoute =
+      typeof game._cmdIsEnRoute === "function" ? game._cmdIsEnRoute(u, wp) : !!wp;
+    const striking = dir?.kind === "strike" || u.dispatched;
+
+    /** Live enemy unit／building only (never sand／rocks／flank pads). */
+    let enemy = null;
+    if (dir?.targetKind === "building" && dir.targetId != null) {
+      const b = game.buildings.find(
+        (x) => x.id === dir.targetId && x.hp > 0 && x.side !== u.side,
+      );
+      if (b) enemy = b;
+    }
+    if (!enemy && chase && chase.side !== u.side && chase.hp > 0) {
+      enemy = chase;
+    }
+
+    /** @type {{ x: number, y: number, style: 'strike'|'scout'|'chase'|'guard'|'rally' }[]} */
+    const lines = [];
+
+    if (striking) {
+      // Gold march line to flank／stand (when still walking there).
+      if (wp && Math.hypot(wp.x - u.x, wp.y - u.y) >= 22) {
+        const sameAsEnemy =
+          enemy && Math.hypot(wp.x - enemy.x, wp.y - enemy.y) < CELL * 0.85;
+        if (!sameAsEnemy) {
+          lines.push({ x: wp.x, y: wp.y, style: "guard" });
+        }
+      }
+      // Red attack line → enemy only.
+      if (enemy) {
+        lines.push({ x: enemy.x, y: enemy.y, style: "strike" });
+      }
+    } else if (chase && !enRoute && chase.side !== u.side && chase.hp > 0) {
+      lines.push({ x: chase.x, y: chase.y, style: "chase" });
+    } else if (wp) {
+      /** @type {'scout'|'guard'|'rally'} */
+      let style = "guard";
+      if (dir?.kind === "scout") style = "scout";
+      else if (dir?.kind === "rally") style = "rally";
+      lines.push({ x: wp.x, y: wp.y, style });
+    } else if (u.huntX != null && u.huntY != null) {
+      lines.push({ x: u.huntX, y: u.huntY, style: "scout" });
+    }
+
+    for (const line of lines) {
+      drawOneTargetLine(ctx, u, line.x, line.y, line.style, game.time);
+    }
+  }
+}
+
 export function drawUnit(ctx, u, game) {
   if (u.domain === "air") {
     drawFlyer(ctx, u, game);
@@ -953,6 +1209,7 @@ export function drawUnit(ctx, u, game) {
     ctx.fillStyle = "#86efac";
     ctx.fillRect(-5.5, 7, 11 * ratio, 1.8);
   }
+  drawUnitTaskTag(ctx, u, game, u.intent === "scout" ? -14 : -15);
   ctx.restore();
 }
 
@@ -1033,6 +1290,11 @@ function drawFlyer(ctx, u, game) {
     ctx.fillStyle = "#86efac";
     ctx.fillRect(u.x - 11, u.y + bob + 18, 22 * ratio, 2.5);
   }
+
+  ctx.save();
+  ctx.translate(u.x, u.y + bob);
+  drawUnitTaskTag(ctx, u, game, -22);
+  ctx.restore();
 }
 
 /**
