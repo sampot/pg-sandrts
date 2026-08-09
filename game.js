@@ -4385,7 +4385,9 @@ export class SandFrontGame {
   }
 
   /**
-   * Hull occupies the aim cell (enough to count as arrived — no micro-center crawl).
+   * Hull is in the aim cell and close enough to its center to park in one tile.
+   * Edge-of-cell arrival used to settle early → diagonal straddle blocked neighbors.
+   * If jammed inside the cell short of center, still allow settle (snap will fix).
    * @param {Unit} u
    * @param {number} x
    * @param {number} y
@@ -4393,11 +4395,15 @@ export class SandFrontGame {
   _cmdGuardCenteredOn(u, x, y) {
     const here = worldToCell(u.x, u.y);
     const aim = worldToCell(x, y);
-    return !!(here && aim && here.col === aim.col && here.row === aim.row);
+    if (!here || !aim || here.col !== aim.col || here.row !== aim.row) return false;
+    const c = cellCenter(aim.col, aim.row);
+    const d = Math.hypot(c.x - u.x, c.y - u.y);
+    if (d < CELL * 0.3) return true;
+    return d < CELL * 0.55 && u.stuckT > 0.65;
   }
 
   /**
-   * Commit a guard unit to a sticky park on its current／aim cell.
+   * Commit a guard unit to a sticky park on the aim／hull cell center (one tile).
    * @param {Unit} u
    * @param {number} [ax]
    * @param {number} [ay]
@@ -4411,6 +4417,9 @@ export class SandFrontGame {
       const c = cellCenter(cell.col, cell.row);
       dir.x = c.x;
       dir.y = c.y;
+      // Pin hull to the cell center so occupy is one tile, not a diagonal straddle.
+      u.x = c.x;
+      u.y = c.y;
     } else {
       dir.x = u.x;
       dir.y = u.y;
@@ -6072,14 +6081,15 @@ export class SandFrontGame {
         u.musterHold = false;
         return false;
       }
-      // Sticky park: keep hold unless shoved well off the anchor or back onto claim.
+      // Sticky park: pin to cell center (same as rally) so we never straddle two tiles.
       if (u.musterHold) {
         const parkDist = Math.hypot(dir.x - u.x, dir.y - u.y);
-        if (parkDist > CELL * 0.75) {
+        if (parkDist > CELL * 0.9) {
           u.musterHold = false;
           return false;
         }
-        // Do not rewrite the anchor to the hull each frame (that chased shoves).
+        u.x = dir.x;
+        u.y = dir.y;
         u.path = null;
         u.pathI = 0;
         u.stuckT = 0;
