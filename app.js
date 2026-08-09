@@ -1,21 +1,27 @@
+import { preloadAssets } from "./assets.js";
 import { SandAudio } from "./audio.js";
 import {
   BUILDINGS,
+  RAID_INTENTS,
   SandFrontGame,
   VIEW_H_MAX,
   VIEW_H_MIN,
   VIEW_W_MAX,
   VIEW_W_MIN,
 } from "./game.js";
+import { ICO, iconWithCost } from "./icons.js";
 import {
   drawBackground,
   drawBanner,
   drawBoom,
   drawBuilding,
   drawGhost,
+  drawHudChrome,
   drawParticle,
+  drawProduction,
   drawShot,
   drawUnit,
+  hitMinimap,
   withCamera,
 } from "./sprites.js";
 
@@ -28,34 +34,86 @@ const ctx = canvas.getContext("2d");
 const stageEl = /** @type {HTMLElement} */ (canvas.parentElement);
 const statusEl = document.getElementById("status");
 const hudReady = document.getElementById("hud-ready");
+const hudResult = document.getElementById("hud-result");
+const resultTitle = document.getElementById("result-title");
+const resultBody = document.getElementById("result-body");
+const resultHint = document.getElementById("result-hint");
 const hudPlay = document.getElementById("hud-play");
 const hudPeek = /** @type {HTMLButtonElement} */ (document.getElementById("hud-peek"));
 const btnStart = /** @type {HTMLButtonElement} */ (document.getElementById("btn-start"));
+const btnNewGame = /** @type {HTMLButtonElement} */ (document.getElementById("btn-newgame"));
 const btnRaid = /** @type {HTMLButtonElement} */ (document.getElementById("btn-raid"));
 const btnHost = /** @type {HTMLButtonElement} */ (document.getElementById("btn-host"));
 const btnHostDock = /** @type {HTMLButtonElement} */ (document.getElementById("btn-host-dock"));
 const btnHome = /** @type {HTMLButtonElement} */ (document.getElementById("btn-home"));
 const btnScout = /** @type {HTMLButtonElement} */ (document.getElementById("btn-scout"));
 const btnMute = /** @type {HTMLButtonElement} */ (document.getElementById("btn-mute"));
+const btnPause = /** @type {HTMLButtonElement} */ (document.getElementById("btn-pause"));
 const buildBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-build]")
+);
+const intentBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
+  document.querySelectorAll("[data-intent]")
 );
 const countBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-count]")
 );
 
-/** @type {Record<string, string>} */
-const BUILD_SHORT = {
-  turret: "塔",
-  extractor: "採",
-  barracks: "兵",
-  hq: "部",
+/** @type {Record<string, () => string>} */
+const BUILD_ICO = {
+  pad: ICO.pad,
+  turret: ICO.turret,
+  silo: ICO.silo,
+  extractor: ICO.extractor,
+  barracks: ICO.barracks,
+};
+
+/** @type {Record<string, () => string>} */
+const INTENT_ICO = {
+  assault: ICO.assault,
+  intercept: ICO.intercept,
+  scout: ICO.scout,
+  air: ICO.air,
 };
 
 let lastTs = 0;
 let running = true;
 let endFanfare = false;
 let scoutIdx = 0;
+/** After win／lose: setup modal only via「開新局」or 60s timeout */
+let showSetupLobby = false;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let endSetupTimer = null;
+let endSetupDeadline = 0;
+/** @type {'won'|'lost'|null} */
+let endStatusArmed = null;
+
+const END_SETUP_DELAY_MS = 60_000;
+
+function clearEndSetupTimer() {
+  if (endSetupTimer != null) {
+    clearTimeout(endSetupTimer);
+    endSetupTimer = null;
+  }
+  endSetupDeadline = 0;
+}
+
+function openSetupFromResult() {
+  if (showSetupLobby) return;
+  if (game.status !== "won" && game.status !== "lost") return;
+  clearEndSetupTimer();
+  showSetupLobby = true;
+  syncUi();
+}
+
+function armEndSetupTimer() {
+  clearEndSetupTimer();
+  endSetupDeadline = performance.now() + END_SETUP_DELAY_MS;
+  endSetupTimer = setTimeout(() => {
+    endSetupTimer = null;
+    openSetupFromResult();
+  }, END_SETUP_DELAY_MS);
+}
 
 /**
  * Mobile-first FOV: canvas buffer = layout pixels (larger screen → more world visible).
@@ -90,7 +148,7 @@ function fitViewport() {
   game.setViewport(viewW, viewH);
 }
 
-/** @type {{ id: number, x: number, y: number, moved: boolean } | null} */
+/** @type {{ id: number, x: number, y: number, moved: boolean, minimap: boolean } | null} */
 let drag = null;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let hudShowTimer = null;
@@ -137,55 +195,149 @@ function scheduleShowHud(ms = 700) {
   hudShowTimer = setTimeout(() => showHudControls(), ms);
 }
 
+/**
+ * Avoid rewriting innerHTML every frame — that can cancel clicks
+ * (pointerdown target removed before click).
+ * @param {HTMLElement | null} el
+ * @param {string} key
+ * @param {string} html
+ */
+function setIconHtml(el, key, html) {
+  if (!el) return;
+  if (el.dataset.icoKey === key) return;
+  el.dataset.icoKey = key;
+  el.innerHTML = html;
+}
+
 function syncHostButtons() {
   for (const btn of [btnHost, btnHostDock]) {
     if (!btn) continue;
-    const short = btn === btnHostDock;
-    btn.textContent = game.hosted ? (short ? "停" : "取消") : short ? "託" : "託管";
-    btn.classList.toggle("is-active", game.hosted);
-    btn.setAttribute("aria-pressed", game.hosted ? "true" : "false");
-    btn.title = game.hosted ? "取消託管" : "託管 AI";
+    const on = game.hosted;
+    setIconHtml(btn, on ? "host-off" : "host", on ? ICO.hostOff() : ICO.host());
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const label = on ? "取消託管" : "託管 AI";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+}
+
+function syncMuteButton() {
+  if (!btnMute) return;
+  const on = audio.enabled;
+  setIconHtml(btnMute, on ? "sound-on" : "sound-off", on ? ICO.soundOn() : ICO.soundOff());
+  btnMute.classList.toggle("is-muted", !on);
+  btnMute.title = on ? "音效開" : "音效關";
+  btnMute.setAttribute("aria-label", on ? "音效開" : "音效關");
+  btnMute.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+function syncResultPanel() {
+  if (!resultTitle || !resultBody) return;
+  const won = game.status === "won";
+  const alive = game.factions.filter((f) => f.alive).length;
+  resultTitle.textContent = won ? "戰線勝利" : "戰線失守";
+  resultBody.textContent = [
+    `分數 ${game.score}`,
+    `出擊 ${game.raids} · 香料 ${Math.floor(game.spice)}`,
+    `存活 ${alive}/${game.playerCount} 方`,
+    game.message || (won ? "最後屹立的指揮部" : "指揮部已陷"),
+  ].join("\n");
+  if (resultHint) {
+    if (endSetupDeadline > 0) {
+      const sec = Math.max(0, Math.ceil((endSetupDeadline - performance.now()) / 1000));
+      resultHint.textContent = `${sec} 秒後開啟新局設定，或按下方開新局`;
+    } else {
+      resultHint.textContent = "按下方開新局以選擇人數並開戰";
+    }
   }
 }
 
 function syncUi() {
   const playing = game.status === "playing";
-  const lobby = !playing;
+  const ended = game.status === "won" || game.status === "lost";
+  if (playing || game.status === "ready") {
+    showSetupLobby = false;
+    clearEndSetupTimer();
+    endStatusArmed = null;
+  }
 
-  hudReady?.classList.toggle("is-hidden", playing);
-  hudPlay?.classList.toggle("is-hidden", lobby);
-  if (lobby) {
+  // Arm 60s → setup modal once when result first appears
+  if (ended && !showSetupLobby && endStatusArmed !== game.status) {
+    endStatusArmed = /** @type {'won'|'lost'} */ (game.status);
+    armEndSetupTimer();
+  }
+
+  const showReady = game.status === "ready" || (ended && showSetupLobby);
+  const showResult = ended && !showSetupLobby;
+
+  hudReady?.classList.toggle("is-hidden", !showReady);
+  hudResult?.classList.toggle("is-hidden", !showResult);
+  hudPlay?.classList.toggle("is-hidden", !playing);
+  if (!playing) {
     clearHudTimers();
     hudPlay?.classList.remove("is-away", "is-dim");
     if (hudPeek) hudPeek.hidden = true;
   }
 
-  if (game.status === "ready") {
-    btnStart.textContent = "開戰";
-    btnStart.disabled = false;
-  } else if (playing) {
-    btnStart.textContent = "開戰";
-    btnStart.disabled = true;
-  } else if (game.status === "won") {
-    btnStart.textContent = "再來";
+  if (showResult) syncResultPanel();
+
+  if (showReady) {
+    setIconHtml(btnStart, ended ? "replay" : "play", ended ? ICO.replay() : ICO.play());
+    btnStart.title = ended ? (game.status === "won" ? "再來一局" : "再試一局") : "開戰";
+    btnStart.setAttribute("aria-label", btnStart.title);
     btnStart.disabled = false;
   } else {
-    btnStart.textContent = "再開";
-    btnStart.disabled = false;
+    setIconHtml(btnStart, "play", ICO.play());
+    btnStart.disabled = true;
   }
 
   const cost = game.raidCost();
-  btnRaid.innerHTML = `出擊<span class="cost">${cost}</span>`;
+  const intentMeta = RAID_INTENTS[game.raidIntent];
+  const prod = game.factions[game.you]?.produce;
+  const prodLeft = prod ? Math.ceil(prod.t) : 0;
+  setIconHtml(
+    btnRaid,
+    prod ? `raid:p${prodLeft}` : `raid:${cost}`,
+    prod ? iconWithCost(ICO.raid(), prodLeft) : iconWithCost(ICO.raid(), cost),
+  );
   btnRaid.disabled = game.hosted || !game.canRaid();
-  btnRaid.title = `派兵出擊（${cost} 香料）`;
+  btnRaid.title = prod
+    ? `${RAID_INTENTS[prod.intent].name}生產中 ${prod.t.toFixed(1)}s`
+    : `${intentMeta.name}（${cost} 香料·${game.produceTime(game.you, game.raidIntent).toFixed(1)}s）· ${intentMeta.blurb}`;
+  btnRaid.setAttribute(
+    "aria-label",
+    prod
+      ? `生產中 ${prod.t.toFixed(1)} 秒`
+      : `${intentMeta.name}，${cost} 香料，生產 ${game.produceTime(game.you, game.raidIntent).toFixed(1)} 秒`,
+  );
 
   syncHostButtons();
+  syncMuteButton();
 
-  if (btnHome) btnHome.disabled = !playing;
-  if (btnScout) btnScout.disabled = !playing;
+  if (btnPause) {
+    const paused = playing && game.paused;
+    setIconHtml(btnPause, paused ? "resume" : "pause", paused ? ICO.resume() : ICO.pause());
+    btnPause.disabled = !playing;
+    btnPause.classList.toggle("is-active", paused);
+    btnPause.title = paused ? "繼續" : "暫停";
+    btnPause.setAttribute("aria-label", paused ? "繼續" : "暫停");
+    btnPause.setAttribute("aria-pressed", paused ? "true" : "false");
+  }
+
+  if (btnHome) {
+    setIconHtml(btnHome, "home", ICO.home());
+    btnHome.disabled = !playing;
+  }
+  if (btnScout) {
+    setIconHtml(btnScout, "locate", ICO.locate());
+    btnScout.disabled = !playing;
+  }
+  if (hudPeek) setIconHtml(hudPeek, "more", ICO.more());
 
   for (const btn of countBtns) {
     const n = Number(btn.dataset.count);
+    setIconHtml(btn, `n:${n}`, ICO.players(n));
     btn.classList.toggle("is-active", game.playerCount === n);
     btn.disabled = playing;
   }
@@ -193,26 +345,48 @@ function syncUi() {
   for (const btn of buildBtns) {
     const kind = /** @type {import('./game.js').BuildingKind} */ (btn.dataset.build);
     const def = BUILDINGS[kind];
-    const short = BUILD_SHORT[kind] || def.name;
+    const ico = BUILD_ICO[kind] || ICO.turret;
     btn.classList.toggle("is-active", !game.hosted && game.buildPick === kind);
     btn.disabled = !playing || game.hosted;
-    btn.innerHTML = `${short}<span class="cost">${def.cost}</span>`;
-    btn.title = `${def.name}（${def.cost}）· ${def.blurb}`;
+    setIconHtml(btn, `b:${kind}:${def.cost}`, iconWithCost(ico(), def.cost));
+    btn.title = `${def.name}（${def.cost}·${def.buildTime}s）· ${def.blurb}`;
+    btn.setAttribute("aria-label", `${def.name}，${def.cost} 香料`);
   }
 
-  // Hide build row visually when hosted (actions still for nav／raid cancel via 停)
+  for (const btn of intentBtns) {
+    const intent = /** @type {import('./game.js').RaidIntent} */ (btn.dataset.intent);
+    const meta = RAID_INTENTS[intent];
+    const ico = INTENT_ICO[intent] || ICO.assault;
+    setIconHtml(btn, `i:${intent}`, ico());
+    btn.classList.toggle("is-active", game.raidIntent === intent);
+    btn.disabled = !playing || game.hosted;
+    btn.title = `${meta.name}· ${meta.blurb}`;
+    btn.setAttribute("aria-label", meta.name);
+  }
+
   const builds = document.querySelector(".dock-builds");
+  const intents = document.querySelector(".dock-intents");
   if (builds instanceof HTMLElement) {
     builds.style.opacity = game.hosted && playing ? "0.35" : "";
+  }
+  if (intents instanceof HTMLElement) {
+    intents.style.opacity = game.hosted && playing ? "0.35" : "";
   }
 }
 
 function handleEvents(events) {
   for (const e of events) {
-    if (e.type === "shoot") audio.shoot();
-    else if (e.type === "hit") audio.hit();
-    else if (e.type === "explode") audio.explode();
-    else if (e.type === "build") audio.build();
+    if (e.type === "shoot") {
+      if (e.source === "missile") audio.shoot("missile");
+      else if (e.source === "air") audio.shoot("air");
+      else audio.shoot(e.source === "turret" ? "turret" : "unit");
+    } else if (e.type === "hit") audio.hit();
+    else if (e.type === "explode") {
+      const scale =
+        e.kind === "hq" ? "hq" : e.scale === "unit" ? "unit" : "building";
+      audio.explode(scale);
+    } else if (e.type === "build") audio.build();
+    else if (e.type === "produce") audio.build();
     else if (e.type === "raid") audio.raid();
     else if (e.type === "win" && !endFanfare) {
       endFanfare = true;
@@ -234,6 +408,10 @@ function inView(x, y, pad = 40) {
 }
 
 function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#2a2118";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
   ctx.save();
   if (game.shake > 0) {
     ctx.translate((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4);
@@ -241,23 +419,61 @@ function draw() {
   drawBackground(ctx, game);
   drawGhost(ctx, game);
   withCamera(ctx, game, () => {
+    // Particles under units for dust／smoke depth
+    for (const p of game.particles) {
+      if (p.kind !== "dust" && p.kind !== "smoke") continue;
+      if (!inView(p.x, p.y)) continue;
+      if (!game.isWorldRevealed(p.x, p.y)) continue;
+      drawParticle(ctx, p);
+    }
+    // Floors under solid facilities
     for (const b of game.buildings) {
-      if (inView(b.x, b.y)) drawBuilding(ctx, b, game);
+      if (b.kind !== "pad") continue;
+      if (!inView(b.x, b.y)) continue;
+      if (b.side !== game.you && !game.isWorldRevealed(b.x, b.y)) continue;
+      drawBuilding(ctx, b, game);
+    }
+    for (const b of game.buildings) {
+      if (b.kind === "pad") continue;
+      if (!inView(b.x, b.y)) continue;
+      if (b.side !== game.you && !game.isWorldRevealed(b.x, b.y)) continue;
+      drawBuilding(ctx, b, game);
+    }
+    drawProduction(ctx, game);
+    // Ground first, flyers on top
+    for (const u of game.units) {
+      if (u.domain === "air") continue;
+      if (!inView(u.x, u.y)) continue;
+      if (u.side !== game.you && !game.isWorldRevealed(u.x, u.y)) continue;
+      drawUnit(ctx, u, game);
     }
     for (const u of game.units) {
-      if (inView(u.x, u.y)) drawUnit(ctx, u, game);
+      if (u.domain !== "air") continue;
+      if (!inView(u.x, u.y)) continue;
+      if (u.side !== game.you && !game.isWorldRevealed(u.x, u.y)) continue;
+      drawUnit(ctx, u, game);
     }
     for (const s of game.shots) {
-      if (inView(s.x, s.y)) drawShot(ctx, s);
-    }
-    for (const b of game.booms) {
-      if (inView(b.x, b.y)) drawBoom(ctx, b);
+      if (!inView(s.x, s.y)) continue;
+      if (!game.isWorldRevealed(s.x, s.y)) continue;
+      drawShot(ctx, s);
     }
     for (const p of game.particles) {
-      if (inView(p.x, p.y)) drawParticle(ctx, p);
+      if (p.kind === "dust" || p.kind === "smoke") continue;
+      if (!inView(p.x, p.y)) continue;
+      if (!game.isWorldRevealed(p.x, p.y)) continue;
+      drawParticle(ctx, p);
+    }
+    for (const b of game.booms) {
+      if (!inView(b.x, b.y)) continue;
+      if (!game.isWorldRevealed(b.x, b.y)) continue;
+      drawBoom(ctx, b);
     }
   });
   ctx.restore();
+
+  // After shake — keep spice／score readable inside rounded stage clip
+  drawHudChrome(ctx, game);
 
   if (game.status === "ready") {
     drawBanner(
@@ -266,10 +482,11 @@ function draw() {
       "沙丘戰線",
       `${game.playerCount} 方 · 大地圖隨機陣地` + (game.hosted ? " · 託管" : ""),
     );
-  } else if (game.status === "won") {
-    drawBanner(ctx, game, "戰線勝利", `分數 ${game.score} · 再來一局？`);
-  } else if (game.status === "lost") {
-    drawBanner(ctx, game, "戰線失守", game.message);
+  } else if (game.status === "won" || game.status === "lost") {
+    // Dim only — copy lives in result／setup panels so they aren't covered
+    drawBanner(ctx, game, "", "");
+  } else if (game.paused) {
+    drawBanner(ctx, game, "暫停", "空白鍵或暫停鈕繼續");
   }
 }
 
@@ -291,6 +508,10 @@ function updateGhost(sx, sy) {
     game.ghost = null;
     return;
   }
+  if (hitMinimap(sx, sy, game)) {
+    game.ghost = null;
+    return;
+  }
   const cell = game.screenToCell(sx, sy);
   if (!cell) {
     game.ghost = null;
@@ -303,10 +524,27 @@ function updateGhost(sx, sy) {
   };
 }
 
+/**
+ * @param {number} sx
+ * @param {number} sy
+ */
+function jumpCameraFromMinimap(sx, sy) {
+  const hit = hitMinimap(sx, sy, game);
+  if (!hit || game.status !== "playing") return false;
+  game.centerOnWorld(hit.wx, hit.wy);
+  game.ghost = null;
+  return true;
+}
+
 canvas.addEventListener("pointerdown", async (ev) => {
   await audio.unlock();
   const { x, y } = canvasPos(ev);
-  drag = { id: ev.pointerId, x, y, moved: false };
+  const onMini = !!hitMinimap(x, y, game);
+  drag = { id: ev.pointerId, x, y, moved: false, minimap: onMini };
+  if (onMini && jumpCameraFromMinimap(x, y)) {
+    hideHudAway();
+    setStatus("小地圖跳轉");
+  }
   try {
     canvas.setPointerCapture(ev.pointerId);
   } catch {
@@ -317,6 +555,13 @@ canvas.addEventListener("pointerdown", async (ev) => {
 canvas.addEventListener("pointermove", (ev) => {
   const { x, y } = canvasPos(ev);
   if (drag && drag.id === ev.pointerId) {
+    if (drag.minimap) {
+      if (jumpCameraFromMinimap(x, y)) {
+        drag.moved = true;
+        hideHudAway();
+      }
+      return;
+    }
     const dx = drag.x - x;
     const dy = drag.y - y;
     if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
@@ -336,13 +581,18 @@ canvas.addEventListener("pointerup", (ev) => {
   const { x, y } = canvasPos(ev);
   if (drag && drag.id === ev.pointerId) {
     const wasPan = drag.moved;
-    if (!wasPan && game.status === "playing" && !game.hosted) {
-      const cell = game.screenToCell(x, y);
-      if (cell) {
-        game.tryBuildPlayer(game.buildPick, cell.col, cell.row);
-        setStatus(game.message);
-        syncUi();
-        showHudControls();
+    const wasMini = drag.minimap;
+    if (wasMini) {
+      scheduleShowHud(850);
+    } else if (!wasPan && game.status === "playing" && !game.hosted) {
+      if (!hitMinimap(x, y, game)) {
+        const cell = game.screenToCell(x, y);
+        if (cell) {
+          game.tryBuildPlayer(game.buildPick, cell.col, cell.row);
+          setStatus(game.message);
+          syncUi();
+          showHudControls();
+        }
       }
     } else if (wasPan) {
       scheduleShowHud(850);
@@ -383,10 +633,18 @@ function onWheelPan(ev) {
 // Listen on stage so wheel works over transparent HUD regions too (once, not canvas+stage).
 stageEl?.addEventListener("wheel", onWheelPan, { passive: false });
 
+btnNewGame?.addEventListener("click", async () => {
+  await audio.unlock();
+  openSetupFromResult();
+});
+
 btnStart.addEventListener("click", async () => {
   await audio.unlock();
   endFanfare = false;
   scoutIdx = 0;
+  showSetupLobby = false;
+  clearEndSetupTimer();
+  endStatusArmed = null;
   if (game.status === "ready" || game.status === "won" || game.status === "lost") {
     const keepHost = game.hosted;
     const keepCount = game.playerCount;
@@ -429,28 +687,57 @@ btnHome?.addEventListener("click", async () => {
 
 btnScout?.addEventListener("click", async () => {
   await audio.unlock();
-  const foes = game.factions.filter((f) => f.id !== game.you && f.alive);
-  if (!foes.length) {
-    setStatus("沒有其他存活陣營");
+  // Only jump to enemy sites already in sticky intel — no fog cheat
+  const known = game.buildings.filter(
+    (b) =>
+      b.side !== game.you &&
+      game.factions[b.side]?.alive &&
+      game.isWorldRevealed(b.x, b.y),
+  );
+  if (!known.length) {
+    setStatus("尚未發現敵營——派出偵查／部隊探路");
+    showHudControls();
     return;
   }
-  scoutIdx = scoutIdx % foes.length;
-  const target = foes[scoutIdx];
+  scoutIdx = scoutIdx % known.length;
+  const target = known[scoutIdx];
   scoutIdx += 1;
-  game.centerOnSide(target.id);
+  game.centerOnWorld(target.x, target.y);
   game.camFollow = false;
-  setStatus(`偵查：${target.name}`);
+  const name = game.factions[target.side]?.name ?? "敵營";
+  setStatus(`已探地：${name}`);
   showHudControls();
 });
 
-btnMute?.addEventListener("click", () => {
-  const on = !audio.enabled;
-  audio.setEnabled(on);
-  btnMute.textContent = on ? "聲" : "靜";
-  btnMute.title = on ? "音效開" : "音效關";
-  btnMute.setAttribute("aria-label", on ? "音效開" : "音效關");
-  btnMute.setAttribute("aria-pressed", on ? "true" : "false");
+btnMute?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  audio.setEnabled(!audio.enabled);
+  if (btnMute) delete btnMute.dataset.icoKey;
+  syncMuteButton();
   showHudControls();
+});
+
+btnPause?.addEventListener("click", async (ev) => {
+  ev.stopPropagation();
+  await audio.unlock();
+  game.togglePause();
+  setStatus(game.message, game.paused ? "warn" : "");
+  syncUi();
+  showHudControls();
+});
+
+window.addEventListener("keydown", (ev) => {
+  if (ev.code !== "Space" && ev.key !== "p" && ev.key !== "P") return;
+  const t = ev.target;
+  if (t instanceof HTMLElement) {
+    const tag = t.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || t.isContentEditable) return;
+  }
+  if (game.status !== "playing") return;
+  ev.preventDefault();
+  game.togglePause();
+  setStatus(game.message, game.paused ? "warn" : "");
+  syncUi();
 });
 
 hudPeek?.addEventListener("click", () => {
@@ -476,6 +763,17 @@ for (const btn of buildBtns) {
   });
 }
 
+for (const btn of intentBtns) {
+  btn.addEventListener("click", async () => {
+    await audio.unlock();
+    const intent = /** @type {import('./game.js').RaidIntent} */ (btn.dataset.intent);
+    game.setRaidIntent(intent);
+    setStatus(game.message);
+    syncUi();
+    showHudControls();
+  });
+}
+
 for (const btn of countBtns) {
   btn.addEventListener("click", async () => {
     await audio.unlock();
@@ -495,7 +793,13 @@ function frame(ts) {
   if (game.message) {
     setStatus(
       game.message,
-      game.status === "won" ? "win" : game.status === "lost" ? "lose" : game.hosted ? "warn" : "",
+      game.status === "won"
+        ? "win"
+        : game.status === "lost"
+          ? "lose"
+          : game.paused || game.hosted
+            ? "warn"
+            : "",
     );
   }
   syncUi();
@@ -514,6 +818,8 @@ const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => fitV
 ro?.observe(document.documentElement);
 if (stageEl) ro?.observe(stageEl);
 
+preloadAssets();
+void audio.preload();
 syncUi();
 setStatus(game.message);
 requestAnimationFrame(frame);

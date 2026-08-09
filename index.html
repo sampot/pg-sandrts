@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta
       name="description"
-      content="沙丘戰線：大地圖隨機陣地、2～4 方塔防混戰；拖移鏡頭、出擊交戰全交 AI。純前端 Playgrounds SAM。"
+      content="沙丘戰線：大地圖自由佈局塔防；指揮部被毀即出局；單輛出擊交戰全交 AI。"
     />
     <title>沙丘戰線</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -23,46 +23,171 @@
           <canvas id="game" width="360" height="520" aria-label="沙丘戰線戰場"></canvas>
 
           <div class="hud" id="hud">
-            <!-- 開戰前浮層 -->
-            <div id="hud-ready" class="hud-ready" aria-label="開戰設定">
+            <div id="hud-result" class="hud-panel hud-result is-hidden" aria-label="對局結果">
+              <p id="result-title" class="hud-result-title">戰線結束</p>
+              <p id="result-body" class="hud-result-body"></p>
+              <p id="result-hint" class="hud-result-hint"></p>
+              <button type="button" id="btn-newgame" class="fab fab-primary fab-wide" title="開新局" aria-label="開新局">
+                開新局
+              </button>
+            </div>
+
+            <div id="hud-ready" class="hud-panel hud-ready" aria-label="開戰設定">
               <p class="hud-title">人數</p>
               <div class="hud-seg" role="group" aria-label="玩家人數">
-                <button type="button" class="fab seg is-active" data-count="2">2</button>
-                <button type="button" class="fab seg" data-count="3">3</button>
-                <button type="button" class="fab seg" data-count="4">4</button>
+                <button type="button" class="fab seg fab-icon is-active" data-count="2" title="2 方" aria-label="2 方"></button>
+                <button type="button" class="fab seg fab-icon" data-count="3" title="3 方" aria-label="3 方"></button>
+                <button type="button" class="fab seg fab-icon" data-count="4" title="4 方" aria-label="4 方"></button>
               </div>
               <div class="hud-ready-actions">
-                <button type="button" id="btn-host" class="fab host-btn" aria-pressed="false">託管</button>
-                <button type="button" id="btn-start" class="fab fab-primary">開戰</button>
+                <button
+                  type="button"
+                  id="btn-host"
+                  class="fab host-btn fab-icon"
+                  aria-pressed="false"
+                  title="託管 AI"
+                  aria-label="託管 AI"
+                ></button>
+                <button
+                  type="button"
+                  id="btn-start"
+                  class="fab fab-primary fab-icon"
+                  title="開戰"
+                  aria-label="開戰"
+                ></button>
               </div>
             </div>
 
-            <!-- 對局中浮層 -->
             <div id="hud-play" class="hud-play is-hidden" aria-label="對局操控">
               <div class="hud-corner">
-                <button type="button" id="btn-mute" class="fab fab-round" aria-pressed="true" title="音效" aria-label="音效開">
-                  聲
-                </button>
-                <button type="button" id="btn-host-dock" class="fab fab-round host-btn" aria-pressed="false" title="託管">
-                  託
-                </button>
+                <button
+                  type="button"
+                  id="btn-mute"
+                  class="fab fab-round fab-icon"
+                  aria-pressed="true"
+                  title="音效開"
+                  aria-label="音效開"
+                ></button>
+                <button
+                  type="button"
+                  id="btn-pause"
+                  class="fab fab-round fab-icon"
+                  aria-pressed="false"
+                  title="暫停"
+                  aria-label="暫停"
+                ></button>
+                <button
+                  type="button"
+                  id="btn-host-dock"
+                  class="fab fab-round host-btn fab-icon"
+                  aria-pressed="false"
+                  title="託管 AI"
+                  aria-label="託管 AI"
+                ></button>
               </div>
 
-              <button type="button" id="hud-peek" class="hud-peek fab fab-round" title="顯示操控" aria-label="顯示操控" hidden>
-                ···
-              </button>
+              <button
+                type="button"
+                id="hud-peek"
+                class="hud-peek fab fab-round fab-icon"
+                title="顯示操控"
+                aria-label="顯示操控"
+                hidden
+              ></button>
 
               <div id="hud-dock" class="hud-dock">
                 <div class="dock-builds" role="group" aria-label="建設">
-                  <button type="button" class="fab chip is-active" data-build="turret" title="防禦塔">塔</button>
-                  <button type="button" class="fab chip" data-build="extractor" title="採收站">採</button>
-                  <button type="button" class="fab chip" data-build="barracks" title="兵營">兵</button>
-                  <button type="button" class="fab chip" data-build="hq" title="指揮部">部</button>
+                  <button
+                    type="button"
+                    class="fab chip fab-icon"
+                    data-build="pad"
+                    title="地板"
+                    aria-label="地板"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip fab-icon is-active"
+                    data-build="turret"
+                    title="防禦塔"
+                    aria-label="防禦塔"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip fab-icon"
+                    data-build="silo"
+                    title="飛彈塔"
+                    aria-label="飛彈塔"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip fab-icon"
+                    data-build="extractor"
+                    title="採收站"
+                    aria-label="採收站"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip fab-icon"
+                    data-build="barracks"
+                    title="兵營"
+                    aria-label="兵營"
+                  ></button>
+                </div>
+                <div class="dock-intents" role="group" aria-label="出擊意圖">
+                  <button
+                    type="button"
+                    class="fab chip intent fab-icon is-active"
+                    data-intent="assault"
+                    title="襲營"
+                    aria-label="襲營"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip intent fab-icon"
+                    data-intent="intercept"
+                    title="攔截"
+                    aria-label="攔截"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip intent fab-icon"
+                    data-intent="scout"
+                    title="偵查出擊"
+                    aria-label="偵查出擊"
+                  ></button>
+                  <button
+                    type="button"
+                    class="fab chip intent fab-icon"
+                    data-intent="air"
+                    title="空襲"
+                    aria-label="空襲"
+                  ></button>
                 </div>
                 <div class="dock-actions">
-                  <button type="button" id="btn-raid" class="fab" disabled>出擊</button>
-                  <button type="button" id="btn-home" class="fab" disabled title="回營">營</button>
-                  <button type="button" id="btn-scout" class="fab" disabled title="偵查敵營">查</button>
+                  <button
+                    type="button"
+                    id="btn-raid"
+                    class="fab fab-icon"
+                    disabled
+                    title="出擊"
+                    aria-label="出擊"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-home"
+                    class="fab fab-icon"
+                    disabled
+                    title="回營"
+                    aria-label="回營"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-scout"
+                    class="fab fab-icon"
+                    disabled
+                    title="鏡頭跳已探敵營"
+                    aria-label="鏡頭跳已探敵營"
+                  ></button>
                 </div>
               </div>
             </div>
@@ -73,13 +198,16 @@
       <details class="more">
         <summary>說明</summary>
         <p class="hint">
-          對局操控浮在畫面上；拖移地圖時會自動隱藏，點右下「···」或停手後再浮現。
-          2～4 方、大地圖隨機陣地。本版本機＋AI，非連線。
+          指揮部如象棋之將：被毀即出局，無法重建。拖移探索；迷霧外須派出偵查或部隊才會揭示。
+          設施與出擊單位皆需建造／生產時間；完工前設施不運作、不提供視野。單位於指揮部旁空地完工出場。設施不可緊鄰（含斜線）。地板須已探索且連通指揮部。本版本機＋AI，非連線。
         </p>
         <ul>
-          <li><strong>採／塔／兵／部</strong>：採收站、防禦塔、兵營、指揮部</li>
-          <li><strong>營／查</strong>：回本營、偵查下一敵營</li>
-          <li>設施全滅且香料不足則出局；最後存活者勝</li>
+          <li><strong>暫停</strong>：對局中按暫停鈕或空白鍵</li>
+          <li><strong>建設</strong>：地板／防禦塔／飛彈塔／採收站／兵營（各有施工時間）</li>
+          <li><strong>意圖</strong>：襲／攔／偵／空——下單後於指揮部旁生產，完成才出場</li>
+          <li>施工中可被攻擊；兵營可縮短出擊冷卻與生產時間</li>
+          <li><strong>出擊／回營／定位</strong>：單輛出發、回本營、鏡頭跳至已探敵營</li>
+          <li>香料斑上採收加成；同區採收站效益遞減</li>
         </ul>
       </details>
     </main>

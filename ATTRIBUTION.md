@@ -1,23 +1,29 @@
 # 署名（沙丘戰線）
 
-## 本版（v1）
+## 畫面
 
-- **畫面：** 原創程式繪製（沙漠地格、設施與部隊剪影），非第三方精靈檔。
-- **音效：** 原創 Web Audio 合成音，未使用第三方採樣。
+- **設施／地形：** 原創程式繪製（指揮部、採收站、防禦塔、飛彈塔、兵營、沙漠格、迷霧；設施帶科技細部）。
+- **戰鬥單位／投射物／煙霧：** Kenney **Top-Down Tanks**（CC0）；飛機／飛彈為 **Space Shooter Extension**（CC0）。
 
-## 後續美術（可選拷入）
+| 路徑 | Pack | 授權 | 來源 |
+| --- | --- | --- | --- |
+| `assets/tanks/*`、`assets/fx/bullet*`、`assets/fx/smoke*`、`assets/buildings/*`、`assets/obstacles/*` | Top-Down Tanks (Kenney) | CC0 | https://kenney.nl/assets/top-down-tanks |
+| `assets/fx/missile*.png`、`assets/planes/*` | Space Shooter Extension (Kenney) | CC0 | https://kenney.nl/assets/space-shooter-extension |
 
-開發／強化視覺時可從 Playgrounds 本機庫 [`game-assets/art/rts/`](https://github.com/sampot/playgrounds/tree/main/game-assets/art/rts) 拷貝進本 repo（勿 runtime 依賴 playgrounds 路徑）。相關 pack 與授權：
+本地授權副本：`assets/License-kenney-tanks.txt`、`assets/fx/License-kenney-space-shooter.txt`、`assets/planes/License-kenney-space-shooter.txt`。
 
-| Pack | 授權 | 來源 |
-| --- | --- | --- |
-| Top-Down Tanks (Kenney) | CC0 | https://kenney.nl/assets/top-down-tanks |
-| Top-down Tanks Redux | CC0 | https://opengameart.org/content/top-down-tanks-redux |
-| Tower Defense Kit (Kenney) | CC0 | https://kenney.nl/assets/tower-defense-kit |
-| Desert Shooter Pack (Kenney) | CC0 | https://kenney.nl/assets/desert-shooter-pack |
-| Factory Kit / Space Kit 等 | CC0 | 見 playgrounds `game-assets/ATTRIBUTION.md` |
+## 音效
 
-CC0 **仍要署名**（專案慣例）。拷入檔案後請在本檔補上實際使用的路徑與作者。
+戰鬥／爆炸／撞擊／出擊等改用 Kenney 採樣（ogg），見 `assets/sfx/`：
+
+| 路徑 | Pack | 授權 | 來源 |
+| --- | --- | --- | --- |
+| `assets/sfx/explosion*`、`thruster*`、`laser*`、`impactMetal_00*`、`spaceEngine*`、`doorOpen*`、`forceField*`、`lowFrequency_explosion*` | Sci-Fi Sounds (Kenney) | CC0 | https://kenney.nl/assets/sci-fi-sounds |
+| `assets/sfx/impactMetal_heavy_*`、`impactMetal_medium_*` | Impact Sounds (Kenney) | CC0 | https://kenney.nl/assets/impact-sounds |
+
+本地授權副本：`assets/sfx/License-kenney-sci-fi.txt`、`assets/sfx/License-kenney-impact.txt`。
+
+CC0 **仍要署名**（專案慣例）。
 
 ## 玩法類型
 

@@ -1,6 +1,6 @@
 /**
  * 沙丘戰線 — free-layout tower defense (not full RTS).
- * Large scrolling desert; 2–4 factions spawn on random distant bases.
+ * Large scrolling desert; 2–4 factions; HQ destroyed = eliminate (chess-like).
  */
 
 /** Default／legacy viewport (mobile baseline); runtime uses game.viewW／viewH */
@@ -24,68 +24,138 @@ export const VIEW_MAP_H = H - HUD_H;
 export const ZONE = 8;
 
 /**
- * @typedef {'hq'|'extractor'|'turret'|'barracks'} BuildingKind
+ * @typedef {'hq'|'extractor'|'turret'|'silo'|'barracks'|'pad'} BuildingKind
+ * @typedef {'assault'|'intercept'|'scout'|'air'} RaidIntent
+ * @typedef {'ground'|'air'} UnitDomain
+ * @typedef {'rock'|'mesa'|'crater'} ObstacleKind
+ * @typedef {'turtle'|'rusher'|'balanced'} AiPersonality
  * @typedef {number} Side
  * @typedef {{
  *   id: number, side: Side, kind: BuildingKind,
  *   col: number, row: number, x: number, y: number,
  *   hp: number, maxHp: number, cool: number, flash: number,
+ *   aim: number, muzzle: number, spin: number,
+ *   buildLeft: number, buildMax: number,
  * }} Building
+ * @typedef {{
+ *   intent: RaidIntent, t: number, maxT: number,
+ *   col: number, row: number,
+ * }} UnitOrder
+ * @typedef {{ col: number, row: number }} PathCell
  * @typedef {{
  *   id: number, side: Side, x: number, y: number,
  *   hp: number, maxHp: number, speed: number, dmg: number,
  *   range: number, cool: number, r: number, flash: number,
  *   targetId: number | null, targetKind: 'unit'|'building'|null,
+ *   intent: RaidIntent, vision: number, domain: UnitDomain,
+ *   facing: number, aim: number, muzzle: number, dustT: number, bob: number,
+ *   path: PathCell[] | null, pathI: number, pathGc: number, pathGr: number,
+ *   pathAge: number, stuckT: number, prevX: number, prevY: number,
+ *   huntX: number, huntY: number, huntT: number,
  * }} Unit
+ * @typedef {{ col: number, row: number, kind: ObstacleKind, variant: number }} Obstacle
  * @typedef {{
  *   x: number, y: number, vx: number, vy: number,
- *   life: number, dmg: number, side: Side, color: string,
+ *   life: number, maxLife: number, dmg: number, side: Side, color: string,
+ *   ang: number, kind: 'shell'|'missile',
+ *   targetId: number | null, targetKind: 'unit'|'building'|null,
+ *   speed: number, smokeT: number, source?: 'unit'|'turret'|'missile'|'air',
  * }} Shot
- * @typedef {{ x: number, y: number, t: number, r: number }} Boom
+ * @typedef {{ x: number, y: number, t: number, maxT: number, r: number, kind: 'blast'|'hq' }} Boom
+ * @typedef {{
+ *   x: number, y: number, vx: number, vy: number,
+ *   life: number, maxLife: number, color: string,
+ *   kind: 'spark'|'smoke'|'dust'|'ember'|'muzzle'|'ring',
+ *   size: number, rot: number, frame: number, smoke: 'white'|'orange'|'yellow',
+ * }} Particle
  * @typedef {{
  *   id: Side, name: string, short: string,
  *   ink: string, inkDark: string, unit: string, shot: string,
  *   spice: number, raidCool: number, aiBuildT: number, aiRaidT: number,
- *   alive: boolean, human: boolean,
+ *   alive: boolean, human: boolean, personality: AiPersonality,
+ *   produce: UnitOrder | null,
  * }} Faction
  * @typedef {{ r0: number, r1: number, c0: number, c1: number }} Zone
  */
 
-/** @type {Record<BuildingKind, { name: string, blurb: string, cost: number, hp: number, color: string, color2: string }>} */
+/** @type {Record<BuildingKind, { name: string, blurb: string, cost: number, hp: number, buildTime: number, color: string, color2: string }>} */
 export const BUILDINGS = {
   hq: {
     name: "指揮部",
-    blurb: "核心；全滅且香料不足則敗",
-    cost: 120,
-    hp: 320,
+    blurb: "象將；被毀即出局，無法重建",
+    cost: 999,
+    hp: 380,
+    buildTime: 0,
     color: "#c4a35a",
     color2: "#8a6a2e",
   },
   extractor: {
     name: "採收站",
-    blurb: "定時產香料",
+    blurb: "產香料；建造約 5 秒；同區遞減，香料斑加成",
     cost: 40,
     hp: 90,
+    buildTime: 5,
     color: "#d4a017",
     color2: "#9a7010",
   },
   turret: {
     name: "防禦塔",
-    blurb: "自動射擊接近單位",
+    blurb: "近程自動射擊；建造約 4 秒",
     cost: 55,
     hp: 110,
+    buildTime: 4,
     color: "#5b8c5a",
     color2: "#3d623c",
   },
+  silo: {
+    name: "飛彈塔",
+    blurb: "僅遠程發射；建造約 7 秒",
+    cost: 95,
+    hp: 100,
+    buildTime: 7,
+    color: "#7c5cbf",
+    color2: "#4a3480",
+  },
   barracks: {
     name: "兵營",
-    blurb: "提高出擊兵力與效率",
+    blurb: "降低出擊成本／冷卻／生產時間；建造約 6 秒",
     cost: 70,
     hp: 130,
+    buildTime: 6,
     color: "#4a7c9b",
     color2: "#2f5268",
   },
+  pad: {
+    name: "地板",
+    blurb: "已探索外側鋪設（約 2.5 秒）；須連通指揮部",
+    cost: 22,
+    hp: 55,
+    buildTime: 2.5,
+    color: "#a78b5a",
+    color2: "#6b5530",
+  },
 };
+
+/** Missile silo engagement band (world px) — not point defense */
+export const SILO_MIN_RANGE = 140;
+export const SILO_MAX_RANGE = 520;
+
+/** @type {Record<RaidIntent, { name: string, short: string, blurb: string, produceTime: number }>} */
+export const RAID_INTENTS = {
+  assault: { name: "襲營", short: "襲", blurb: "單輛坦克；指揮部旁生產", produceTime: 3.6 },
+  intercept: { name: "攔截", short: "攔", blurb: "單輛攔截；指揮部旁生產", produceTime: 3.6 },
+  scout: { name: "偵查", short: "偵", blurb: "單輛探路；指揮部旁生產", produceTime: 2.8 },
+  air: { name: "空襲", short: "空", blurb: "單架飛行；指揮部旁生產", produceTime: 4.8 },
+};
+
+/** Player-buildable kinds (HQ only from bootstrap). */
+export const BUILDABLE = /** @type {BuildingKind[]} */ ([
+  "pad",
+  "turret",
+  "silo",
+  "extractor",
+  "barracks",
+]);
 
 /** Display names／colors by seat (0 = you). */
 export const FACTION_META = [
@@ -95,22 +165,26 @@ export const FACTION_META = [
   { name: "琥珀", short: "珀", ink: "#b45309", inkDark: "#7c3a06", unit: "#d97706", shot: "#fcd34d" },
 ];
 
-const RAID_COST_BASE = 35;
-const CHEAPEST = Math.min(
-  BUILDINGS.extractor.cost,
-  BUILDINGS.turret.cost,
-  BUILDINGS.barracks.cost,
-);
+/** @type {AiPersonality[]} */
+const AI_POOL = ["turtle", "rusher", "balanced"];
 
-/** Bootstrap buildings relative to zone origin (col,row offsets). */
+const RAID_COST_BASE = 35;
+const VISION_BUILD = 3.4 * CELL;
+const VISION_UNIT = 2.6 * CELL;
+const VISION_SCOUT = 4.4 * CELL;
+
+/** Bootstrap buildings relative to zone origin (col,row offsets). Facilities never 8-adjacent. */
 const BOOT_REL = [
   ["hq", 3, 3],
-  ["extractor", 1, 2],
+  ["extractor", 1, 1],
   ["extractor", 5, 5],
   ["turret", 1, 6],
   ["turret", 6, 1],
-  ["barracks", 4, 4],
+  ["barracks", 5, 3],
 ];
+
+/** Extractor income by count index (0-based), then floor. */
+const EXTRACT_YIELD = [7, 5, 3, 2, 1];
 
 let _id = 1;
 function nid() {
@@ -158,7 +232,7 @@ export class SandFrontGame {
   constructor() {
     /** @type {'ready'|'playing'|'won'|'lost'} */
     this.status = "ready";
-    this.message = "選人數後開戰；在己方區空地建設施";
+    this.message = "選人數後開戰；指揮部被毀即出局";
     /** @type {2|3|4} */
     this.playerCount = 2;
     /** You always seat 0 */
@@ -175,6 +249,8 @@ export class SandFrontGame {
     this.hosted = false;
     /** @type {BuildingKind} */
     this.buildPick = "turret";
+    /** @type {RaidIntent} */
+    this.raidIntent = "assault";
     /** @type {Building[]} */
     this.buildings = [];
     /** @type {Unit[]} */
@@ -183,7 +259,7 @@ export class SandFrontGame {
     this.shots = [];
     /** @type {Boom[]} */
     this.booms = [];
-    /** @type {{ x: number, y: number, life: number, color: string }[]} */
+    /** @type {Particle[]} */
     this.particles = [];
     /** @type {{ type: string, [k: string]: unknown }[]} */
     this.events = [];
@@ -192,11 +268,35 @@ export class SandFrontGame {
     /** Camera top-left in world pixels (map area below HUD) */
     this.camX = 0;
     this.camY = 0;
-    /** Soft-follow own base when not panning */
+    /** Soft-follow own base when not panning／tracking */
     this.camFollow = true;
+    /** @type {{ side: Side, t: number } | null} */
+    this.camTrack = null;
     /** Logical viewport (grows with screen → wider FOV) */
     this.viewW = W;
     this.viewH = H;
+    /** Per-faction sticky fog (COLS*ROWS, 1 = known). Human view uses intel[you]. */
+    this.intel = /** @type {Uint8Array[]} */ ([new Uint8Array(COLS * ROWS)]);
+    /** @deprecated alias of intel[you] — kept for older call sites */
+    this.revealed = this.intel[0];
+    /** Spice patch cells: key `${c},${r}` */
+    this.spiceCells = /** @type {Set<string>} */ (new Set());
+    /** Ground-blocking natural obstacles (not in bases) */
+    this.blocked = new Uint8Array(COLS * ROWS);
+    /** Solid buildings block ground tanks (1 = blocked) */
+    this.struct = new Uint8Array(COLS * ROWS);
+    /** Dynamic ground-unit cell occupant id (−1 empty) */
+    this._occupy = new Int32Array(COLS * ROWS).fill(-1);
+    /** Per-cell land owner (−1 = wild); zones＋鋪設地板 */
+    this.claim = new Int8Array(COLS * ROWS).fill(-1);
+    /** 1 = player-laid floor pad (vs bootstrap zone) — for draw */
+    this.floorPad = new Uint8Array(COLS * ROWS);
+    /** @type {Obstacle[]} */
+    this.obstacles = [];
+    /** Short battle log lines for HUD */
+    this.logLines = /** @type {string[]} */ ([]);
+    /** Sim pause (camera still free) */
+    this.paused = false;
     this._initFactions(2);
   }
 
@@ -238,7 +338,17 @@ export class SandFrontGame {
     const c = /** @type {2|3|4} */ (Math.max(2, Math.min(4, n | 0)));
     this.playerCount = c;
     this._initFactions(c);
-    this.message = `本局 ${c} 方混戰 · 你是${FACTION_META[0].name}`;
+    this.message = `本局 ${c} 方混戰 · 你是${FACTION_META[0].name} · 指揮部＝將`;
+  }
+
+  /**
+   * @param {RaidIntent} intent
+   */
+  setRaidIntent(intent) {
+    if (!RAID_INTENTS[intent]) return;
+    this.raidIntent = intent;
+    const meta = RAID_INTENTS[intent];
+    this.message = `出擊意圖：${meta.name}（${meta.blurb}）`;
   }
 
   /**
@@ -247,8 +357,16 @@ export class SandFrontGame {
   _initFactions(n) {
     this.zones = [];
     this.factions = [];
+    const pool = [...AI_POOL];
     for (let i = 0; i < n; i++) {
       const meta = FACTION_META[i];
+      /** @type {AiPersonality} */
+      let personality = "balanced";
+      if (i > 0) {
+        if (!pool.length) pool.push(...AI_POOL);
+        const idx = Math.floor(Math.random() * pool.length);
+        personality = /** @type {AiPersonality} */ (pool.splice(idx, 1)[0]);
+      }
       this.factions.push({
         id: i,
         name: meta.name,
@@ -263,6 +381,8 @@ export class SandFrontGame {
         aiRaidT: 6 + i * 1.2,
         alive: true,
         human: i === 0,
+        personality,
+        produce: null,
       });
     }
   }
@@ -293,7 +413,6 @@ export class SandFrontGame {
 
     for (let i = 0; i < 400 && placed.length < n; i++) tryPlace();
 
-    // Fallback: spread on a ring so we always get n bases
     if (placed.length < n) {
       placed.length = 0;
       const midC = COLS / 2;
@@ -317,16 +436,510 @@ export class SandFrontGame {
     }));
   }
 
+  _placeSpicePatches() {
+    this.spiceCells.clear();
+    const want = 14;
+    let guard = 0;
+    while (this.spiceCells.size < want && guard++ < 800) {
+      const c = 2 + Math.floor(Math.random() * (COLS - 4));
+      const r = 2 + Math.floor(Math.random() * (ROWS - 4));
+      if (this.ownerAt(c, r) >= 0) continue;
+      if (this.isCellBlocked(c, r)) continue;
+      for (const [dc, dr] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]) {
+        const cc = c + dc;
+        const rr = r + dr;
+        if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue;
+        if (this.ownerAt(cc, rr) >= 0 || this.isCellBlocked(cc, rr)) continue;
+        this.spiceCells.add(`${cc},${rr}`);
+      }
+    }
+  }
+
+  /**
+   * Scatter rock／mesa／crater clusters; clear exit corridors from each base.
+   */
+  _placeObstacles() {
+    this.blocked = new Uint8Array(COLS * ROWS);
+    this.obstacles = [];
+
+    /**
+     * @param {number} c
+     * @param {number} r
+     * @param {ObstacleKind} kind
+     */
+    const mark = (c, r, kind) => {
+      if (c < 1 || r < 1 || c >= COLS - 1 || r >= ROWS - 1) return false;
+      if (this.ownerAt(c, r) >= 0) return false;
+      const i = r * COLS + c;
+      if (this.blocked[i]) return false;
+      this.blocked[i] = 1;
+      this.obstacles.push({
+        col: c,
+        row: r,
+        kind,
+        variant: (Math.random() * 4) | 0,
+      });
+      return true;
+    };
+
+    // Ridges roughly between bases
+    for (let i = 0; i < this.zones.length; i++) {
+      for (let j = i + 1; j < this.zones.length; j++) {
+        const a = this.zones[i];
+        const b = this.zones[j];
+        const ax = (a.c0 + a.c1) / 2;
+        const ay = (a.r0 + a.r1) / 2;
+        const bx = (b.c0 + b.c1) / 2;
+        const by = (b.r0 + b.r1) / 2;
+        const mx = (ax + bx) / 2;
+        const my = (ay + by) / 2;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.hypot(dx, dy) || 1;
+        const px = -dy / len;
+        const py = dx / len;
+        const ridgeLen = 4 + ((Math.random() * 5) | 0);
+        for (let k = -ridgeLen; k <= ridgeLen; k++) {
+          if (Math.random() < 0.22) continue;
+          const c = Math.round(mx + px * k + (Math.random() - 0.5) * 1.2);
+          const r = Math.round(my + py * k + (Math.random() - 0.5) * 1.2);
+          mark(c, r, Math.random() < 0.35 ? "mesa" : "rock");
+          if (Math.random() < 0.45) mark(c + (Math.random() < 0.5 ? 1 : 0), r, "rock");
+        }
+      }
+    }
+
+    // Random clusters in open desert
+    const clusters = 28 + ((Math.random() * 14) | 0);
+    for (let n = 0; n < clusters; n++) {
+      const c0 = 2 + ((Math.random() * (COLS - 4)) | 0);
+      const r0 = 2 + ((Math.random() * (ROWS - 4)) | 0);
+      if (this.ownerAt(c0, r0) >= 0) continue;
+      const kind = /** @type {ObstacleKind} */ (
+        Math.random() < 0.15 ? "crater" : Math.random() < 0.35 ? "mesa" : "rock"
+      );
+      const size = kind === "mesa" ? 2 + ((Math.random() * 2) | 0) : 1 + ((Math.random() * 2) | 0);
+      for (let dr = 0; dr < size; dr++) {
+        for (let dc = 0; dc < size; dc++) {
+          if (Math.random() < 0.25 && (dc || dr)) continue;
+          mark(c0 + dc, r0 + dr, kind);
+        }
+      }
+    }
+
+    // Guarantee ground exits from each base toward map center
+    for (const z of this.zones) {
+      const sx = Math.floor((z.c0 + z.c1) / 2);
+      const sy = Math.floor((z.r0 + z.r1) / 2);
+      const tx = Math.floor(COLS / 2);
+      const ty = Math.floor(ROWS / 2);
+      const steps = Math.max(Math.abs(tx - sx), Math.abs(ty - sy));
+      for (let s = 0; s <= steps; s++) {
+        const c = Math.round(sx + ((tx - sx) * s) / Math.max(1, steps));
+        const r = Math.round(sy + ((ty - sy) * s) / Math.max(1, steps));
+        for (const [dc, dr] of [
+          [0, 0],
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          const cc = c + dc;
+          const rr = r + dr;
+          if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue;
+          const idx = rr * COLS + cc;
+          if (this.blocked[idx]) {
+            this.blocked[idx] = 0;
+          }
+        }
+      }
+    }
+    this.obstacles = this.obstacles.filter((o) => this.blocked[o.row * COLS + o.col]);
+    this._ensureBaseConnectivity();
+  }
+
+  /** Carve a short corridor so every base can path to every other base. */
+  _ensureBaseConnectivity() {
+    /** @type {{ col: number, row: number }[]} */
+    const hubs = this.zones.map((z) => ({
+      col: Math.floor((z.c0 + z.c1) / 2),
+      row: Math.floor((z.r0 + z.r1) / 2),
+    }));
+    for (let i = 0; i < hubs.length; i++) {
+      for (let j = i + 1; j < hubs.length; j++) {
+        const a = hubs[i];
+        const b = hubs[j];
+        if (this._findPath(a.col, a.row, b.col, b.row)) continue;
+        const steps = Math.max(Math.abs(b.col - a.col), Math.abs(b.row - a.row), 1);
+        for (let s = 0; s <= steps; s++) {
+          const c = Math.round(a.col + ((b.col - a.col) * s) / steps);
+          const r = Math.round(a.row + ((b.row - a.row) * s) / steps);
+          for (const [dc, dr] of [
+            [0, 0],
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ]) {
+            const cc = c + dc;
+            const rr = r + dr;
+            if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue;
+            this.blocked[rr * COLS + cc] = 0;
+          }
+        }
+      }
+    }
+    this.obstacles = this.obstacles.filter((o) => this.blocked[o.row * COLS + o.col]);
+  }
+
+  /**
+   * @param {number} col
+   * @param {number} row
+   */
+  isCellBlocked(col, row) {
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return true;
+    return this.blocked[row * COLS + col] === 1;
+  }
+
+  /**
+   * @param {number} wx
+   * @param {number} wy
+   * @param {number} [radius]
+   */
+  worldBlocked(wx, wy, radius = 6) {
+    const samples = [
+      [0, 0],
+      [radius, 0],
+      [-radius, 0],
+      [0, radius],
+      [0, -radius],
+    ];
+    for (const [dx, dy] of samples) {
+      const cell = worldToCell(wx + dx, wy + dy);
+      if (!cell || this.isGroundBlocked(cell.col, cell.row)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Per-cell ground-unit occupancy (id of one occupant; -1 empty).
+   * Rebuilt each unit tick so A* sees dynamic blockers.
+   */
+  _refreshGroundOccupy() {
+    if (!this._occupy || this._occupy.length !== COLS * ROWS) {
+      this._occupy = new Int32Array(COLS * ROWS);
+    }
+    this._occupy.fill(-1);
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.domain === "air") continue;
+      const cell = worldToCell(u.x, u.y);
+      if (!cell) continue;
+      this._occupy[cell.row * COLS + cell.col] = u.id;
+    }
+  }
+
+  /**
+   * @param {number} col
+   * @param {number} row
+   * @param {number} [selfId]
+   */
+  _cellHasOtherTank(col, row, selfId = -1) {
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return true;
+    if (!this._occupy) return false;
+    const id = this._occupy[row * COLS + col];
+    return id >= 0 && id !== selfId;
+  }
+
+  /**
+   * Nearest walkable cell. Optionally require no other tank.
+   * @param {number} col
+   * @param {number} row
+   * @param {number} [maxR]
+   * @param {number} [selfId]
+   * @param {boolean} [clearOfUnits]
+   * @returns {PathCell | null}
+   */
+  _nearestWalkable(col, row, maxR = 14, selfId = -1, clearOfUnits = false) {
+    col = Math.max(0, Math.min(COLS - 1, col | 0));
+    row = Math.max(0, Math.min(ROWS - 1, row | 0));
+    const ok = (c, r) => {
+      if (this.isGroundBlocked(c, r)) return false;
+      if (clearOfUnits && this._cellHasOtherTank(c, r, selfId)) return false;
+      return true;
+    };
+    if (ok(col, row)) return { col, row };
+    for (let r = 1; r <= maxR; r++) {
+      for (let dr = -r; dr <= r; dr++) {
+        for (let dc = -r; dc <= r; dc++) {
+          if (Math.abs(dc) !== r && Math.abs(dr) !== r) continue;
+          const c = col + dc;
+          const rr = row + dr;
+          if (ok(c, rr)) return { col: c, row: rr };
+        }
+      }
+    }
+    if (clearOfUnits) return this._nearestWalkable(col, row, maxR, selfId, false);
+    return null;
+  }
+
+  /**
+   * Bresenham cell line free of static obstacles (and optionally tanks).
+   * @param {number} c0
+   * @param {number} r0
+   * @param {number} c1
+   * @param {number} r1
+   * @param {number} [selfId]
+   * @param {boolean} [avoidUnits]
+   */
+  _lineClear(c0, r0, c1, r1, selfId = -1, avoidUnits = false) {
+    let x0 = c0 | 0;
+    let y0 = r0 | 0;
+    const x1 = c1 | 0;
+    const y1 = r1 | 0;
+    const dx = Math.abs(x1 - x0);
+    const dy = Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx - dy;
+    for (;;) {
+      const atGoal = x0 === x1 && y0 === y1;
+      if (this.isGroundBlocked(x0, y0)) return false;
+      if (
+        avoidUnits &&
+        !atGoal &&
+        !(x0 === (c0 | 0) && y0 === (r0 | 0)) &&
+        this._cellHasOtherTank(x0, y0, selfId)
+      ) {
+        return false;
+      }
+      if (atGoal) return true;
+      const e2 = err * 2;
+      if (e2 > -dy) {
+        err -= dy;
+        x0 += sx;
+      }
+      if (e2 < dx) {
+        err += dx;
+        y0 += sy;
+      }
+    }
+  }
+
+  /**
+   * Grid A* (8-connected). Static solids are hard blockers; other tanks add cost
+   * (and optional hard avoid). Returns cell path including start.
+   * @param {number} sc
+   * @param {number} sr
+   * @param {number} gc
+   * @param {number} gr
+   * @param {Unit | null} [self]
+   * @param {'soft'|'hard'|'ignore'} [unitMode]
+   * @returns {PathCell[] | null}
+   */
+  _findPath(sc, sr, gc, gr, self = null, unitMode = "soft") {
+    const selfId = self?.id ?? -1;
+    const start = this._nearestWalkable(sc, sr, 14, selfId, unitMode !== "ignore");
+    const goal = this._nearestWalkable(gc, gr, 14, selfId, false);
+    if (!start || !goal) return null;
+    sc = start.col;
+    sr = start.row;
+    gc = goal.col;
+    gr = goal.row;
+    if (sc === gc && sr === gr) return [{ col: sc, row: sr }];
+
+    const n = COLS * ROWS;
+    const came = new Int32Array(n).fill(-1);
+    const gScore = new Float32Array(n).fill(Infinity);
+    const fScore = new Float32Array(n).fill(Infinity);
+    const closed = new Uint8Array(n);
+    const si = sr * COLS + sc;
+    const gi = gr * COLS + gc;
+    gScore[si] = 0;
+    fScore[si] = Math.hypot(gc - sc, gr - sr);
+
+    /** @type {number[]} */
+    const heap = [si];
+    const neigh = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
+
+    let expansions = 0;
+    const maxExp = 2800;
+
+    while (heap.length && expansions < maxExp) {
+      let best = 0;
+      for (let i = 1; i < heap.length; i++) {
+        if (fScore[heap[i]] < fScore[heap[best]]) best = i;
+      }
+      const cur = heap[best];
+      heap[best] = heap[heap.length - 1];
+      heap.pop();
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      expansions++;
+      if (cur === gi) {
+        /** @type {PathCell[]} */
+        const path = [];
+        let c = cur;
+        while (c >= 0) {
+          path.push({ col: c % COLS, row: (c / COLS) | 0 });
+          c = came[c];
+        }
+        path.reverse();
+        return path;
+      }
+
+      const cx = cur % COLS;
+      const cy = (cur / COLS) | 0;
+      for (const [dc, dr] of neigh) {
+        const nx = cx + dc;
+        const ny = cy + dr;
+        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+        const ni = ny * COLS + nx;
+        if (this.isGroundBlocked(nx, ny) || closed[ni]) continue;
+        if (dc !== 0 && dr !== 0) {
+          if (this.isGroundBlocked(nx, cy) || this.isGroundBlocked(cx, ny)) continue;
+        }
+        const atGoal = nx === gc && ny === gr;
+        const tankHere = !atGoal && this._cellHasOtherTank(nx, ny, selfId);
+        if (tankHere && unitMode === "hard") continue;
+        if (tankHere && unitMode !== "ignore") {
+          // Also block corner-cut through occupied cardinals
+          if (dc !== 0 && dr !== 0) {
+            if (
+              this._cellHasOtherTank(nx, cy, selfId) ||
+              this._cellHasOtherTank(cx, ny, selfId)
+            ) {
+              continue;
+            }
+          }
+        }
+        let step = dc !== 0 && dr !== 0 ? 1.41421356 : 1;
+        if (tankHere && unitMode === "soft") step += 16;
+        const ng = gScore[cur] + step;
+        if (ng >= gScore[ni]) continue;
+        came[ni] = cur;
+        gScore[ni] = ng;
+        const h = Math.hypot(gc - nx, gr - ny);
+        fScore[ni] = ng + h;
+        heap.push(ni);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Path around static＋dynamic blockers; fall back if packed.
+   * @param {number} sc
+   * @param {number} sr
+   * @param {number} gc
+   * @param {number} gr
+   * @param {Unit} self
+   * @returns {PathCell[] | null}
+   */
+  _findPathForUnit(sc, sr, gc, gr, self) {
+    return (
+      this._findPath(sc, sr, gc, gr, self, "hard") ||
+      this._findPath(sc, sr, gc, gr, self, "soft") ||
+      this._findPath(sc, sr, gc, gr, self, "ignore")
+    );
+  }
+
+  /**
+   * Nudge a ground unit out of a blocked cell / stuck pocket.
+   * @param {Unit} u
+   */
+  _unstickUnit(u) {
+    const cell = worldToCell(u.x, u.y);
+    const open =
+      this._nearestWalkable(cell?.col ?? 0, cell?.row ?? 0, 12, u.id, true) ||
+      this._nearestWalkable(cell?.col ?? 0, cell?.row ?? 0, 12, u.id, false);
+    if (!open) return;
+    const { x, y } = cellCenter(open.col, open.row);
+    const dx = x - u.x;
+    const dy = y - u.y;
+    const d = Math.hypot(dx, dy) || 1;
+    if (
+      this.worldBlocked(u.x, u.y, 4) ||
+      !this._groundUnitClear(u.x, u.y, u, 0.2) ||
+      d < CELL * 0.35
+    ) {
+      u.x = x;
+      u.y = y;
+    } else {
+      u.x += (dx / d) * Math.min(d, CELL * 0.75);
+      u.y += (dy / d) * Math.min(d, CELL * 0.75);
+    }
+    u.path = null;
+    u.pathI = 0;
+  }
+
+  /**
+   * Try several slide directions when forward step is blocked.
+   * @param {Unit} u
+   * @param {number} nx
+   * @param {number} ny
+   * @param {number} step
+   * @returns {{ x: number, y: number, nx: number, ny: number, ok: boolean }}
+   */
+  _groundSlideMove(u, nx, ny, step) {
+    /** @type {[number, number][]} */
+    const dirs = [
+      [nx, ny],
+      [nx, 0],
+      [0, ny],
+      [nx * 0.7 - ny * 0.7, ny * 0.7 + nx * 0.7],
+      [nx * 0.7 + ny * 0.7, ny * 0.7 - nx * 0.7],
+      [-ny, nx],
+      [ny, -nx],
+      [-nx, -ny],
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [0.7, 0.7],
+      [0.7, -0.7],
+      [-0.7, 0.7],
+      [-0.7, -0.7],
+    ];
+    for (const [dx, dy] of dirs) {
+      const len = Math.hypot(dx, dy);
+      if (len < 0.2) continue;
+      const sx = dx / len;
+      const sy = dy / len;
+      const px = u.x + sx * step;
+      const py = u.y + sy * step;
+      if (this.worldBlocked(px, py, 5)) continue;
+      if (!this._groundUnitClear(px, py, u, 0.35)) continue;
+      return { x: px, y: py, nx: sx, ny: sy, ok: true };
+    }
+    return { x: u.x, y: u.y, nx, ny, ok: false };
+  }
+
   reset() {
     const n = this.playerCount;
     const hosted = this.hosted;
+    const intent = this.raidIntent;
     this.status = "ready";
-    this.message = "選人數後開戰；拖移探索大地圖";
+    this.message = "選人數後開戰；指揮部被毀即出局";
     this.score = 0;
     this.raids = 0;
     this.time = 0;
     this.incomeT = 0;
     this.buildPick = "turret";
+    this.raidIntent = intent;
     this.buildings = [];
     this.units = [];
     this.shots = [];
@@ -338,18 +951,45 @@ export class SandFrontGame {
     this.camX = 0;
     this.camY = 0;
     this.camFollow = true;
+    this.camTrack = null;
+    this._initIntel(n);
+    this.spiceCells = new Set();
+    this.blocked = new Uint8Array(COLS * ROWS);
+    this.struct = new Uint8Array(COLS * ROWS);
+    this.claim = new Int8Array(COLS * ROWS).fill(-1);
+    this.floorPad = new Uint8Array(COLS * ROWS);
+    this.obstacles = [];
+    this.logLines = [];
+    this.paused = false;
     this._initFactions(n);
     this.hosted = hosted;
+  }
+
+  /** @param {number} n */
+  _initIntel(n) {
+    this.intel = Array.from({ length: n }, () => new Uint8Array(COLS * ROWS));
+    this.revealed = this.intel[this.you] || this.intel[0];
   }
 
   start() {
     const n = this.playerCount;
     const hosted = this.hosted;
+    const intent = this.raidIntent;
     this.reset();
     this.hosted = hosted;
+    this.raidIntent = intent;
     this._placeRandomZones(n);
+    this._syncClaimsFromZones();
+    this._placeObstacles();
+    this._placeSpicePatches();
     this.status = "playing";
-    this.message = `${n} 方混戰 · 陣地已隨機散布 · 拖移／回營探索`;
+    this.paused = false;
+    const traits = this.factions
+      .filter((f) => !f.human)
+      .map((f) => `${f.short}${personalityShort(f.personality)}`)
+      .join("·");
+    this.message = `${n} 方混戰 · 天然障礙 ${this.obstacles.length} · 對手 ${traits || "—"}`;
+    this.pushLog(`開戰 · ${n} 方 · 障礙 ${this.obstacles.length}`);
     for (let side = 0; side < n; side++) {
       const f = this.factions[side];
       const z = this.zones[side];
@@ -365,8 +1005,93 @@ export class SandFrontGame {
         );
       }
     }
+    this._rebuildStruct();
+    this._refreshVision();
     this.centerOnSide(this.you);
     this.camFollow = true;
+  }
+
+  /** Copy rectangular zones into per-cell claims. */
+  _syncClaimsFromZones() {
+    this.claim.fill(-1);
+    this.floorPad.fill(0);
+    for (let side = 0; side < this.zones.length; side++) {
+      const z = this.zones[side];
+      for (let r = z.r0; r <= z.r1; r++) {
+        for (let c = z.c0; c <= z.c1; c++) {
+          this.claim[r * COLS + c] = side;
+        }
+      }
+    }
+  }
+
+  /**
+   * @param {number} col
+   * @param {number} row
+   */
+  isFloorPad(col, row) {
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return false;
+    return this.floorPad[row * COLS + col] === 1;
+  }
+
+  /** Solid buildings → ground collision mask (floors are walkable). */
+  _rebuildStruct() {
+    this.struct.fill(0);
+    for (const b of this.buildings) {
+      if (b.kind === "pad") continue;
+      if (b.col < 0 || b.row < 0 || b.col >= COLS || b.row >= ROWS) continue;
+      this.struct[b.row * COLS + b.col] = 1;
+    }
+  }
+
+  /**
+   * @param {Building} b
+   */
+  _isSolidFacility(b) {
+    return b.kind !== "pad";
+  }
+
+  /**
+   * Construction finished (ready to operate).
+   * @param {Building} b
+   */
+  isBuilt(b) {
+    return !b.buildLeft || b.buildLeft <= 0;
+  }
+
+  /**
+   * Remove pad entity at cell (claim kept — used when upgrading to a facility).
+   * @param {number} col
+   * @param {number} row
+   */
+  _stripPadBuilding(col, row) {
+    const before = this.buildings.length;
+    this.buildings = this.buildings.filter(
+      (b) => !(b.kind === "pad" && b.col === col && b.row === row),
+    );
+    return this.buildings.length < before;
+  }
+
+  /**
+   * @param {boolean} [on]
+   */
+  setPaused(on) {
+    if (this.status !== "playing") return false;
+    this.paused = on == null ? !this.paused : !!on;
+    this.message = this.paused ? "已暫停 · 再按繼續" : "繼續作戰";
+    return this.paused;
+  }
+
+  togglePause() {
+    return this.setPaused();
+  }
+
+  /**
+   * @param {string} line
+   */
+  pushLog(line) {
+    this.logLines.unshift(line);
+    if (this.logLines.length > 5) this.logLines.length = 5;
   }
 
   /**
@@ -374,8 +1099,19 @@ export class SandFrontGame {
    */
   centerOnSide(side) {
     const home = this._homePoint(side);
-    this.camX = home.x - this.viewW / 2;
-    this.camY = home.y - this.viewMapH / 2;
+    this.centerOnWorld(home.x, home.y);
+  }
+
+  /**
+   * Instant camera jump (e.g. minimap tap). Cancels soft-follow／raid track.
+   * @param {number} wx world x
+   * @param {number} wy world y
+   */
+  centerOnWorld(wx, wy) {
+    this.camFollow = false;
+    this.camTrack = null;
+    this.camX = wx - this.viewW / 2;
+    this.camY = wy - this.viewMapH / 2;
     this.clampCam();
   }
 
@@ -392,6 +1128,7 @@ export class SandFrontGame {
    */
   panBy(dx, dy) {
     this.camFollow = false;
+    this.camTrack = null;
     this.camX += dx;
     this.camY += dy;
     this.clampCam();
@@ -419,9 +1156,34 @@ export class SandFrontGame {
     return worldToCell(w.x, w.y);
   }
 
-  /** Soft camera follow during play */
-  _tickCamera() {
-    if (!this.camFollow || this.status !== "playing") return;
+  /** Soft camera follow／raid track */
+  _tickCamera(dt) {
+    if (this.status !== "playing") return;
+
+    if (this.camTrack) {
+      this.camTrack.t -= dt;
+      const side = this.camTrack.side;
+      const squad = this.units.filter((u) => u.side === side && u.hp > 0);
+      if (squad.length && this.camTrack.t > 0) {
+        let x = 0;
+        let y = 0;
+        for (const u of squad) {
+          x += u.x;
+          y += u.y;
+        }
+        x /= squad.length;
+        y /= squad.length;
+        const tx = x - this.viewW / 2;
+        const ty = y - this.viewMapH / 2;
+        this.camX += (tx - this.camX) * 0.1;
+        this.camY += (ty - this.camY) * 0.1;
+        this.clampCam();
+        return;
+      }
+      this.camTrack = null;
+    }
+
+    if (!this.camFollow) return;
     const home = this._homePoint(this.you);
     const tx = home.x - this.viewW / 2;
     const ty = home.y - this.viewMapH / 2;
@@ -436,10 +1198,102 @@ export class SandFrontGame {
    * @returns {Side | -1}
    */
   ownerAt(col, row) {
-    for (let i = 0; i < this.zones.length; i++) {
-      if (inZone(this.zones[i], col, row)) return i;
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return -1;
+    return this.claim[row * COLS + col];
+  }
+
+  /**
+   * Natural rock／mesa OR any solid building.
+   * @param {number} col
+   * @param {number} row
+   */
+  isGroundBlocked(col, row) {
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return true;
+    return this.blocked[row * COLS + col] === 1 || this.struct[row * COLS + col] === 1;
+  }
+
+  /**
+   * Cell orthogonally adjacent to own claim.
+   * @param {Side} side
+   * @param {number} col
+   * @param {number} row
+   */
+  _adjacentOwned(side, col, row) {
+    for (const [dc, dr] of [
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+    ]) {
+      if (this.ownerAt(col + dc, row + dr) === side) return true;
     }
-    return -1;
+    return false;
+  }
+
+  /**
+   * @param {number} col
+   * @param {number} row
+   */
+  isSpiceCell(col, row) {
+    return this.spiceCells.has(`${col},${row}`);
+  }
+
+  /**
+   * @param {number} col
+   * @param {number} row
+   */
+  isRevealed(col, row) {
+    return this._sideKnowsCell(this.you, col, row);
+  }
+
+  /**
+   * World pixel visible to human (sticky fog).
+   * @param {number} wx
+   * @param {number} wy
+   */
+  isWorldRevealed(wx, wy) {
+    return this._sideKnowsWorld(this.you, wx, wy);
+  }
+
+  /**
+   * @param {Side} side
+   * @param {number} col
+   * @param {number} row
+   */
+  _sideKnowsCell(side, col, row) {
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return false;
+    const map = this.intel[side];
+    return !!map && map[row * COLS + col] === 1;
+  }
+
+  /**
+   * Sticky intel: explored cells for this side.
+   * @param {Side} side
+   * @param {number} wx
+   * @param {number} wy
+   */
+  _sideKnowsWorld(side, wx, wy) {
+    const cell = worldToCell(wx, wy);
+    if (!cell) return false;
+    return this._sideKnowsCell(side, cell.col, cell.row);
+  }
+
+  /**
+   * Live sensor contact (buildings／units of side).
+   * @param {Side} side
+   * @param {number} wx
+   * @param {number} wy
+   */
+  _sideSeesNow(side, wx, wy) {
+    for (const b of this.buildings) {
+      if (b.side !== side || b.kind === "pad" || !this.isBuilt(b)) continue;
+      if (Math.hypot(b.x - wx, b.y - wy) <= VISION_BUILD) return true;
+    }
+    for (const u of this.units) {
+      if (u.side !== side || u.hp <= 0) continue;
+      if (Math.hypot(u.x - wx, u.y - wy) <= u.vision) return true;
+    }
+    return false;
   }
 
   /**
@@ -466,7 +1320,15 @@ export class SandFrontGame {
       if (f.spice < def.cost) return null;
       f.spice -= def.cost;
     }
+    if (kind === "pad") {
+      this.claim[row * COLS + col] = side;
+      this.floorPad[row * COLS + col] = 1;
+    } else {
+      // Facility replaces floor plate entity; land claim stays
+      this._stripPadBuilding(col, row);
+    }
     const { x, y } = cellCenter(col, row);
+    const buildT = free ? 0 : def.buildTime || 0;
     /** @type {Building} */
     const b = {
       id: nid(),
@@ -480,18 +1342,76 @@ export class SandFrontGame {
       maxHp: def.hp,
       cool: 0,
       flash: 0,
+      aim: Math.random() * Math.PI * 2,
+      muzzle: 0,
+      spin: Math.random() * Math.PI * 2,
+      buildLeft: buildT,
+      buildMax: buildT,
     };
     this.buildings.push(b);
-    this.events.push({ type: "build", side, kind });
+    this._rebuildStruct();
+    this.events.push({ type: "build", side, kind, done: buildT <= 0 });
+    if (!free) this._spawnBuildBurst(x, y, this.factions[side]?.ink ?? "#ccc");
     return b;
+  }
+
+  /**
+   * Lay a destructible floor plate on wild land adjacent to own base.
+   * @param {Side} side
+   * @param {number} col
+   * @param {number} row
+   * @param {boolean} [free]
+   */
+  _claimPad(side, col, row, free = false) {
+    return !!this._spawnBuilding(side, "pad", col, row, free);
   }
 
   /**
    * @param {number} col
    * @param {number} row
+   * @param {boolean} [solidOnly] if true, ignore floor plates
    */
-  occupied(col, row) {
-    return this.buildings.some((b) => b.col === col && b.row === row);
+  occupied(col, row, solidOnly = false) {
+    return this.buildings.some(
+      (b) => b.col === col && b.row === row && (!solidOnly || this._isSolidFacility(b)),
+    );
+  }
+
+  /**
+   * Solid facility in any of the 8 neighbors (floors ignored).
+   * @param {number} col
+   * @param {number} row
+   */
+  _facilityOrthoNeighbor(col, row) {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dc === 0 && dr === 0) continue;
+        const c = col + dc;
+        const r = row + dr;
+        if (c < 0 || r < 0 || c >= COLS || r >= ROWS) continue;
+        if (this.struct[r * COLS + c] === 1 || this.occupied(c, r, true)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Own floor on the base rim (touches wild／enemy／map edge).
+   * @param {Side} side
+   * @param {number} col
+   * @param {number} row
+   */
+  _isBaseRimCell(side, col, row) {
+    if (this.ownerAt(col, row) !== side) return false;
+    for (const [dc, dr] of [
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+    ]) {
+      if (this.ownerAt(col + dc, row + dr) !== side) return true;
+    }
+    return false;
   }
 
   /**
@@ -501,13 +1421,29 @@ export class SandFrontGame {
    * @param {number} row
    */
   canBuild(side, kind, col, row) {
-    if (this.status !== "playing") return false;
+    if (this.status !== "playing" || this.paused) return false;
     const f = this.factions[side];
     if (!f?.alive) return false;
+    if (kind === "hq") return false;
     if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return false;
+    if (this.isCellBlocked(col, row)) return false;
+    if (f.spice < BUILDINGS[kind].cost) return false;
+
+    if (kind === "pad") {
+      // Expand: explored wild cell orthogonally touching own base floor
+      if (this.ownerAt(col, row) >= 0) return false;
+      if (this.occupied(col, row)) return false;
+      if (this.isCellBlocked(col, row)) return false;
+      if (!this._sideKnowsCell(side, col, row)) return false;
+      return this._adjacentOwned(side, col, row);
+    }
+
+    // Solid facility may replace a floor plate on the same cell
+    if (this.occupied(col, row, true)) return false;
     if (!this.cellAllowed(side, col, row)) return false;
-    if (this.occupied(col, row)) return false;
-    return f.spice >= BUILDINGS[kind].cost;
+    // Facilities (incl. next to HQ) must leave a gap — no ortho／diagonal touch
+    if (this._facilityOrthoNeighbor(col, row)) return false;
+    return true;
   }
 
   /**
@@ -520,17 +1456,46 @@ export class SandFrontGame {
       this.message = "託管中：建設由 AI 執行（取消託管後可手動）";
       return false;
     }
-    if (!this.canBuild(this.you, kind, col, row)) {
-      this.message = "無法在此建設（己方區／空地／香料）";
+    if (this.paused) {
+      this.message = "暫停中，無法建設";
       return false;
     }
+    if (!this.canBuild(this.you, kind, col, row)) {
+      if (
+        kind !== "pad" &&
+        this.cellAllowed(this.you, col, row) &&
+        !this.occupied(col, row) &&
+        this._facilityOrthoNeighbor(col, row)
+      ) {
+        this.message = "設施不可緊鄰（含斜線；須與指揮部或其他設施隔開）";
+      } else {
+        this.message =
+          kind === "pad"
+            ? this._adjacentOwned(this.you, col, row) && this.ownerAt(col, row) < 0
+              ? this._sideKnowsCell(this.you, col, row)
+                ? "地板須緊鄰己方基地外側荒地"
+                : "只能在已探索（未遮蔽）區域鋪地板"
+              : "地板須緊鄰己方基地外側荒地（不可疊在已有地板上）"
+            : "無法在此建設（己方區／佔用／香料障礙）";
+      }
+      return false;
+    }
+    if (kind === "pad") {
+      this._claimPad(this.you, col, row, false);
+      const t = BUILDINGS.pad.buildTime;
+      this.message = `地板施工中（${t.toFixed(1)}s）· 完工前不擴視野`;
+      return true;
+    }
     this._spawnBuilding(this.you, kind, col, row, false);
-    this.message = `已建 ${BUILDINGS[kind].name}`;
+    const spiceNote = this.isSpiceCell(col, row) ? " · 香料斑" : "";
+    const t = BUILDINGS[kind].buildTime;
+    this.message = `開始建造 ${BUILDINGS[kind].name}（${t.toFixed(0)}s）${spiceNote}`;
     return true;
   }
 
   /** @param {BuildingKind} kind */
   setBuildPick(kind) {
+    if (kind === "hq") return;
     this.buildPick = kind;
   }
 
@@ -554,7 +1519,7 @@ export class SandFrontGame {
       this.message =
         this.status === "playing"
           ? "已取消託管，改回手動"
-          : "選人數後開戰；在己方區空地建設施";
+          : "選人數後開戰；指揮部被毀即出局";
     }
     return this.hosted;
   }
@@ -563,35 +1528,120 @@ export class SandFrontGame {
    * @param {Side} side
    */
   barracksCount(side) {
-    return this.buildings.filter((b) => b.side === side && b.kind === "barracks").length;
+    return this.buildings.filter(
+      (b) => b.side === side && b.kind === "barracks" && this.isBuilt(b),
+    ).length;
+  }
+
+  /**
+   * Unit production duration (barracks shorten).
+   * @param {Side} side
+   * @param {RaidIntent} intent
+   */
+  produceTime(side, intent) {
+    const base = RAID_INTENTS[intent].produceTime;
+    const mul = Math.max(0.55, 1 - this.barracksCount(side) * 0.12);
+    return base * mul;
+  }
+
+  /**
+   * @param {Side} side
+   */
+  hasHq(side) {
+    return this.buildings.some((b) => b.side === side && b.kind === "hq" && b.hp > 0);
   }
 
   /**
    * @param {Side} [side]
+   * @param {RaidIntent} [intent]
    */
-  raidCost(side = this.you) {
-    return Math.max(25, RAID_COST_BASE - this.barracksCount(side) * 5);
+  raidCost(side = this.you, intent = this.raidIntent) {
+    const base = Math.max(25, RAID_COST_BASE - this.barracksCount(side) * 5);
+    if (intent === "scout") return Math.max(18, Math.floor(base * 0.55));
+    if (intent === "intercept") return Math.max(22, Math.floor(base * 0.85));
+    if (intent === "air") return Math.max(32, Math.floor(base * 1.15));
+    return base;
   }
 
   /**
    * @param {Side} [side]
+   * @param {RaidIntent} [intent]
    */
-  raidSquadSize(side = this.you) {
-    return 2 + this.barracksCount(side);
+  raidSquadSize(_side = this.you, _intent = this.raidIntent) {
+    // One vehicle／plane per sortie
+    return 1;
   }
 
   /**
    * @param {Side} [side]
+   * @param {RaidIntent} [intent]
    */
-  canRaid(side = this.you) {
+  canRaid(side = this.you, intent = this.raidIntent) {
     const f = this.factions[side];
     return (
       this.status === "playing" &&
+      !this.paused &&
       !!f?.alive &&
+      this.hasHq(side) &&
+      !f.produce &&
       f.raidCool <= 0 &&
-      f.spice >= this.raidCost(side) &&
-      this.buildings.some((b) => b.side === side)
+      f.spice >= this.raidCost(side, intent) &&
+      this._canSpawnFromHq(side, intent)
     );
+  }
+
+  /**
+   * All mobile units (ground／air／future) spawn beside HQ only.
+   * @param {Side} side
+   * @param {RaidIntent} [intent]
+   */
+  _canSpawnFromHq(side, intent = "assault") {
+    return !!this._hqSpawnCell(side, intent === "air");
+  }
+
+  /**
+   * Empty cell orthogonally adjacent to HQ (own floor, not solid-blocked).
+   * @param {Side} side
+   * @param {boolean} [ignoreUnits] air may appear even if a tank occupies the pad
+   * @returns {PathCell | null}
+   */
+  _hqSpawnCell(side, ignoreUnits = false) {
+    const hq = this.buildings.find((b) => b.side === side && b.kind === "hq");
+    if (!hq) return null;
+    const bias = this._raidBias(side);
+    /** @type {{ col: number, row: number, score: number }[]} */
+    const open = [];
+    for (const [dc, dr] of [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ]) {
+      const c = hq.col + dc;
+      const r = hq.row + dr;
+      if (this.ownerAt(c, r) !== side) continue;
+      if (this.isGroundBlocked(c, r)) continue;
+      const { x, y } = cellCenter(c, r);
+      if (!ignoreUnits && !this._groundUnitClear(x, y, null, 1, 6)) continue;
+      open.push({ col: c, row: r, score: dc * bias.x + dr * bias.y });
+    }
+    if (!open.length) return null;
+    open.sort((a, b) => b.score - a.score);
+    return { col: open[0].col, row: open[0].row };
+  }
+
+  /**
+   * Rally: every mobile unit appears beside the command center.
+   * @param {Side} side
+   * @param {RaidIntent} intent
+   * @returns {{ x: number, y: number } | null}
+   */
+  _spawnRally(side, intent) {
+    const air = intent === "air";
+    const cell = this._hqSpawnCell(side, air);
+    if (!cell) return null;
+    const { x, y } = cellCenter(cell.col, cell.row);
+    return air ? { x, y: y - 10 } : { x, y };
   }
 
   tryRaid() {
@@ -599,44 +1649,77 @@ export class SandFrontGame {
       this.message = "託管中：出擊由 AI 執行（取消託管後可手動）";
       return false;
     }
-    return this._launchRaid(this.you, false);
+    return this._launchRaid(this.you, this.raidIntent, false);
   }
 
   /**
    * @param {Side} side
+   * @param {RaidIntent} intent
    * @param {boolean} fromAi
    */
-  _launchRaid(side, fromAi) {
-    if (!this.canRaid(side)) {
+  _launchRaid(side, intent, fromAi) {
+    const f = this.factions[side];
+    if (
+      this.status !== "playing" ||
+      this.paused ||
+      !f?.alive ||
+      !this.hasHq(side) ||
+      f.raidCool > 0
+    ) {
       if (side === this.you && !fromAi && !this.hosted) {
-        const f = this.factions[side];
         this.message =
-          f.raidCool > 0
-            ? `出擊冷卻 ${f.raidCool.toFixed(1)}s`
-            : "香料不足或無設施，無法出擊";
+          this.paused
+            ? "暫停中"
+            : f && f.raidCool > 0
+              ? `出擊冷卻 ${f.raidCool.toFixed(1)}s`
+              : "無法出擊（指揮部／冷卻）";
       }
       return false;
     }
-    const f = this.factions[side];
-    const cost = this.raidCost(side);
-    f.spice -= cost;
-    f.raidCool = 6;
-    const size = this.raidSquadSize(side);
-    const spawn = this._spawnSideEdge(side);
-    const toward = this._raidBias(side);
-    for (let i = 0; i < size; i++) {
-      this._spawnUnit(
-        side,
-        spawn.x + (i - size / 2) * 10 + toward.x * 4,
-        spawn.y + toward.y * 8,
-      );
+    if (f.produce) {
+      if (side === this.you && !fromAi && !this.hosted) {
+        this.message = `生產中 ${f.produce.t.toFixed(1)}s`;
+      }
+      return false;
     }
-    this.raids += 1;
-    this.events.push({ type: "raid", side, size });
+    const cell = this._hqSpawnCell(side, intent === "air");
+    if (!cell) {
+      if (side === this.you && !fromAi && !this.hosted) {
+        this.message = "指揮部旁沒有空地可出擊——清出上下左右一格或移開車輛";
+      }
+      return false;
+    }
+    const cost = this.raidCost(side, intent);
+    if (f.spice < cost) {
+      if (side === this.you && !fromAi && !this.hosted) {
+        this.message = "香料不足，無法出擊";
+      }
+      return false;
+    }
+
+    f.spice -= cost;
+    const coolMul = Math.max(0.55, 1 - this.barracksCount(side) * 0.12);
+    f.raidCool = (intent === "scout" ? 3.6 : 5.2) * coolMul;
+    const maxT = this.produceTime(side, intent);
+    f.produce = {
+      intent,
+      t: maxT,
+      maxT,
+      col: cell.col,
+      row: cell.row,
+    };
+    this.events.push({ type: "produce", side, intent });
+    const label = RAID_INTENTS[intent].name;
     if (side === this.you) {
-      this.message = fromAi || this.hosted ? `託管出擊 ×${size}` : `出擊部隊 ×${size}（交戰由 AI 進行）`;
-    } else if (Math.random() < 0.45) {
-      this.message = `${f.name} 派出 ${size} 單位`;
+      this.message =
+        fromAi || this.hosted
+          ? `託管生產${label}（${maxT.toFixed(1)}s）`
+          : `${label}生產中（${maxT.toFixed(1)}s）`;
+      this.pushLog(`我方生產${label}`);
+      this.camTrack = { side, t: Math.min(4, maxT + 0.5) };
+      this.camFollow = false;
+    } else {
+      this.pushLog(`${f.name}生產${label}`);
     }
     return true;
   }
@@ -658,67 +1741,172 @@ export class SandFrontGame {
   }
 
   /**
+   * March heading from intel only — never omniscient enemy HQ.
    * @param {Side} side
    */
   _raidBias(side) {
-    const foes = this.buildings.filter((b) => b.side !== side);
     const own = this._homePoint(side);
-    if (!foes.length) {
-      const mid = { x: WORLD_W / 2, y: WORLD_H / 2 };
-      const dx = mid.x - own.x;
-      const dy = mid.y - own.y;
-      const len = Math.hypot(dx, dy) || 1;
-      return { x: dx / len, y: dy / len };
+    /** @type {{ x: number, y: number } | null} */
+    let known = null;
+    let knownD = Infinity;
+    for (const b of this.buildings) {
+      if (b.side === side) continue;
+      if (!this._sideKnowsWorld(side, b.x, b.y)) continue;
+      const d = Math.hypot(b.x - own.x, b.y - own.y);
+      if (d < knownD) {
+        knownD = d;
+        known = b;
+      }
     }
-    let tx = 0;
-    let ty = 0;
-    for (const b of foes) {
-      tx += b.x;
-      ty += b.y;
+    let ang;
+    if (known) {
+      ang = Math.atan2(known.y - own.y, known.x - own.x) + (Math.random() - 0.5) * 0.8;
+    } else {
+      // Unknown map: fan toward center with wide noise (not a laser to foes)
+      ang =
+        Math.atan2(WORLD_H * 0.5 - own.y, WORLD_W * 0.5 - own.x) +
+        (Math.random() - 0.5) * 2.6;
     }
-    tx /= foes.length;
-    ty /= foes.length;
-    const dx = tx - own.x;
-    const dy = ty - own.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return { x: dx / len, y: dy / len };
+    return { x: Math.cos(ang), y: Math.sin(ang) };
+  }
+
+  /**
+   * Pick／refresh an explore waypoint when no contact.
+   * @param {Unit} u
+   */
+  _ensureHuntPoint(u) {
+    const dHunt = Math.hypot(u.huntX - u.x, u.huntY - u.y);
+    if (u.huntT > 0 && dHunt > 36) return;
+
+    if (u.intent === "scout") {
+      const spot = this._pickScoutHunt(u.side, u.x, u.y);
+      if (spot) {
+        u.huntX = spot.x;
+        u.huntY = spot.y;
+        u.huntT = 7 + Math.random() * 4;
+        return;
+      }
+    }
+
+    // Prefer last-known enemy building if intel has one
+    const own = this._homePoint(u.side);
+    let known = null;
+    let knownD = Infinity;
+    for (const b of this.buildings) {
+      if (b.side === u.side) continue;
+      if (!this._sideKnowsWorld(u.side, b.x, b.y)) continue;
+      const d = Math.hypot(b.x - u.x, b.y - u.y);
+      if (d < knownD) {
+        knownD = d;
+        known = b;
+      }
+    }
+    if (known && Math.random() < 0.7) {
+      u.huntX = known.x + (Math.random() - 0.5) * 40;
+      u.huntY = known.y + (Math.random() - 0.5) * 40;
+      u.huntT = 8 + Math.random() * 3;
+      return;
+    }
+
+    const heading = this._raidBias(u.side);
+    const dist = 160 + Math.random() * 260;
+    u.huntX = Math.max(24, Math.min(WORLD_W - 24, u.x + heading.x * dist));
+    u.huntY = Math.max(24, Math.min(WORLD_H - 24, u.y + heading.y * dist));
+    // Avoid sitting on home forever
+    if (Math.hypot(u.huntX - own.x, u.huntY - own.y) < 80) {
+      u.huntX = Math.max(24, Math.min(WORLD_W - 24, own.x + heading.x * (220 + Math.random() * 120)));
+      u.huntY = Math.max(24, Math.min(WORLD_H - 24, own.y + heading.y * (220 + Math.random() * 120)));
+    }
+    u.huntT = 6 + Math.random() * 5;
+  }
+
+  /**
+   * Scout toward unknown desert cells.
+   * @param {Side} side
+   * @param {number} x
+   * @param {number} y
+   */
+  _pickScoutHunt(side, x, y) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < 28; i++) {
+      const c = 2 + ((Math.random() * (COLS - 4)) | 0);
+      const r = 2 + ((Math.random() * (ROWS - 4)) | 0);
+      if (this.isCellBlocked(c, r)) continue;
+      if (this._sideKnowsCell(side, c, r)) continue;
+      const { x: wx, y: wy } = cellCenter(c, r);
+      const d = Math.hypot(wx - x, wy - y);
+      if (d < 80) continue;
+      const score = d + Math.random() * 60;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x: wx, y: wy };
+      }
+    }
+    return best;
   }
 
   /**
    * @param {Side} side
    */
+  /** @deprecated use _spawnRally */
   _spawnSideEdge(side) {
-    const home = this._homePoint(side);
-    const bias = this._raidBias(side);
-    return { x: home.x + bias.x * 12, y: home.y + bias.y * 12 };
+    return this._spawnRally(side, "assault") ?? this._homePoint(side);
   }
 
   /**
    * @param {Side} side
    * @param {number} x
    * @param {number} y
-   * @param {number} [power]
+   * @param {RaidIntent} [intent]
    */
-  _spawnUnit(side, x, y, power = 1) {
-    const hp = 36 * power;
+  _spawnUnit(side, x, y, intent = "assault") {
+    const scout = intent === "scout";
+    const air = intent === "air";
+    const hp = air ? 30 : scout ? 28 : 36;
+    const bias = this._raidBias(side);
+    const facing = Math.atan2(bias.y, bias.x);
+    // Ground: exact HQ-adjacent cell center (no random teleport)
+    const sx = x;
+    const sy = y;
     /** @type {Unit} */
     const u = {
       id: nid(),
       side,
-      x,
-      y,
+      x: sx,
+      y: sy,
       hp,
       maxHp: hp,
-      speed: 48 + Math.random() * 12,
-      dmg: 8 * power,
-      range: 52,
+      speed: (air ? 72 : scout ? 58 : 48) + Math.random() * 12,
+      dmg: air ? 7 : scout ? 4 : intent === "intercept" ? 9 : 8,
+      range: air ? 56 : scout ? 44 : 52,
       cool: 0.2 + Math.random() * 0.3,
-      r: 7,
+      r: air ? 8 : scout ? 5 : 6,
       flash: 0,
       targetId: null,
       targetKind: null,
+      intent,
+      domain: air ? "air" : "ground",
+      vision: air ? VISION_SCOUT : scout ? VISION_SCOUT : VISION_UNIT,
+      facing,
+      aim: facing,
+      muzzle: 0,
+      dustT: 0,
+      bob: Math.random() * Math.PI * 2,
+      path: null,
+      pathI: 0,
+      pathGc: -1,
+      pathGr: -1,
+      pathAge: 0,
+      stuckT: 0,
+      prevX: sx,
+      prevY: sy,
+      huntX: sx + bias.x * 200,
+      huntY: sy + bias.y * 200,
+      huntT: 5 + Math.random() * 3,
     };
     this.units.push(u);
+    if (!air) this._emitDust(sx, sy, 4);
     return u;
   }
 
@@ -727,7 +1915,7 @@ export class SandFrontGame {
    */
   tick(dt) {
     this.events = [];
-    if (this.status !== "playing") return this.events;
+    if (this.status !== "playing" || this.paused) return this.events;
 
     this.time += dt;
     for (const f of this.factions) {
@@ -735,16 +1923,130 @@ export class SandFrontGame {
     }
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 8);
 
+    this._tickConstruction(dt);
+    this._tickProduction(dt);
     this._tickIncome(dt);
     this._tickAllAi(dt);
     this._tickTurrets(dt);
+    this._tickSilos(dt);
     this._tickUnits(dt);
     this._tickShots(dt);
     this._tickFx(dt);
-    this._tickCamera();
+    this._refreshVision();
+    this._tickCamera(dt);
     this._checkEnd();
 
     return this.events;
+  }
+
+  /** @param {number} dt */
+  _tickConstruction(dt) {
+    for (const b of this.buildings) {
+      if (!b.buildLeft || b.buildLeft <= 0) continue;
+      b.buildLeft -= dt;
+      if (b.buildLeft > 0) continue;
+      b.buildLeft = 0;
+      this._spawnBuildBurst(b.x, b.y, this.factions[b.side]?.ink ?? "#ccc");
+      this.events.push({ type: "build", side: b.side, kind: b.kind, done: true });
+      if (b.side === this.you) {
+        this.message = `${BUILDINGS[b.kind].name} 完工`;
+        this.pushLog(`${BUILDINGS[b.kind].name}完工`);
+      }
+    }
+  }
+
+  /** @param {number} dt */
+  _tickProduction(dt) {
+    for (const f of this.factions) {
+      if (!f.alive || !f.produce) continue;
+      f.produce.t -= dt;
+      if (f.produce.t > 0) continue;
+      const order = f.produce;
+      f.produce = null;
+      const air = order.intent === "air";
+      let cell = this._hqSpawnCell(f.id, air);
+      if (!cell) {
+        // Reserved pad blocked — try original cell then any HQ neighbor
+        if (
+          this.ownerAt(order.col, order.row) === f.id &&
+          !this.isGroundBlocked(order.col, order.row) &&
+          (air ||
+            this._groundUnitClear(
+              cellCenter(order.col, order.row).x,
+              cellCenter(order.col, order.row).y,
+              null,
+              1,
+              6,
+            ))
+        ) {
+          cell = { col: order.col, row: order.row };
+        }
+      }
+      if (!cell) {
+        // Refund half if nowhere to exit
+        f.spice += Math.floor(this.raidCost(f.id, order.intent) * 0.5);
+        if (f.id === this.you) {
+          this.message = "出車口被堵，生產取消（退還半價香料）";
+          this.pushLog("生產取消");
+        }
+        continue;
+      }
+      const { x, y } = cellCenter(cell.col, cell.row);
+      this._spawnUnit(f.id, x, air ? y - 10 : y, order.intent);
+      this.raids += 1;
+      this.events.push({ type: "raid", side: f.id, size: 1, intent: order.intent });
+      const label = RAID_INTENTS[order.intent].name;
+      if (f.id === this.you) {
+        this.message = `${label}已出發`;
+        this.pushLog(`我方${label}出發`);
+        this.camTrack = { side: f.id, t: order.intent === "scout" ? 5 : 3.5 };
+        this.camFollow = false;
+      } else {
+        this.pushLog(`${f.name}${label}`);
+        if (Math.random() < 0.45) this.message = `${f.name} 派出${label}`;
+      }
+    }
+  }
+
+  /** Sticky fog from each faction's buildings／units. */
+  _refreshVision() {
+    /**
+     * @param {Uint8Array} map
+     * @param {number} wx
+     * @param {number} wy
+     * @param {number} radius
+     */
+    const mark = (map, wx, wy, radius) => {
+      const rCells = Math.ceil(radius / CELL) + 1;
+      const c0 = Math.floor(wx / CELL);
+      const r0 = Math.floor(wy / CELL);
+      const r2 = radius * radius;
+      for (let r = r0 - rCells; r <= r0 + rCells; r++) {
+        for (let c = c0 - rCells; c <= c0 + rCells; c++) {
+          if (c < 0 || r < 0 || c >= COLS || r >= ROWS) continue;
+          const cx = c * CELL + CELL / 2;
+          const cy = r * CELL + CELL / 2;
+          if ((cx - wx) * (cx - wx) + (cy - wy) * (cy - wy) <= r2) {
+            map[r * COLS + c] = 1;
+          }
+        }
+      }
+    };
+
+    for (let side = 0; side < this.factions.length; side++) {
+      const map = this.intel[side];
+      if (!map) continue;
+      for (const b of this.buildings) {
+        if (b.side !== side || b.kind === "pad" || !this.isBuilt(b)) continue;
+        mark(map, b.x, b.y, VISION_BUILD);
+      }
+      for (const u of this.units) {
+        if (u.side !== side || u.hp <= 0) continue;
+        mark(map, u.x, u.y, u.vision);
+      }
+      // Floors／claims do not grant vision — only buildings＆units do
+    }
+    this.revealed = this.intel[this.you] || this.intel[0];
   }
 
   /** @param {number} dt */
@@ -754,9 +2056,25 @@ export class SandFrontGame {
     this.incomeT = 0;
     /** @type {number[]} */
     const add = this.factions.map(() => 2);
+    /** @type {Building[][]} */
+    const bySide = this.factions.map(() => []);
     for (const b of this.buildings) {
-      if (b.kind !== "extractor") continue;
-      add[b.side] += 6;
+      if (b.kind !== "extractor" || !this.isBuilt(b)) continue;
+      bySide[b.side]?.push(b);
+    }
+    for (let side = 0; side < bySide.length; side++) {
+      const list = bySide[side];
+      // Prefer counting spice-patch extractors first for better yield order feel
+      list.sort((a, b) => {
+        const as = this.isSpiceCell(a.col, a.row) ? 0 : 1;
+        const bs = this.isSpiceCell(b.col, b.row) ? 0 : 1;
+        return as - bs;
+      });
+      list.forEach((b, i) => {
+        let y = EXTRACT_YIELD[Math.min(i, EXTRACT_YIELD.length - 1)];
+        if (this.isSpiceCell(b.col, b.row)) y += 3;
+        add[side] += y;
+      });
     }
     for (let i = 0; i < this.factions.length; i++) {
       if (this.factions[i].alive) this.factions[i].spice += add[i];
@@ -771,17 +2089,126 @@ export class SandFrontGame {
       const isCpu = !f.human;
       if (!isYouHosted && !isCpu) continue;
 
+      const p = f.personality;
+      const buildBase = p === "turtle" ? 3.4 : p === "rusher" ? 5.2 : 4.2;
+      const raidBase = p === "turtle" ? 12 : p === "rusher" ? 6.5 : 9;
+      const hostMulB = isYouHosted ? 0.55 : 1;
+      const hostMulR = isYouHosted ? 0.5 : 1;
+
       f.aiBuildT -= dt;
       f.aiRaidT -= dt;
       if (f.aiBuildT <= 0) {
-        f.aiBuildT = (isYouHosted ? 2.2 : 4.2) + Math.random() * 1.6;
+        f.aiBuildT = buildBase * hostMulB + Math.random() * 1.6;
         this._aiTryBuild(f.id);
       }
       if (f.aiRaidT <= 0) {
-        f.aiRaidT = (isYouHosted ? 4.5 : 9) + Math.random() * 3;
+        f.aiRaidT = raidBase * hostMulR + Math.random() * 3;
         this._aiTryRaid(f.id);
       }
     }
+  }
+
+  /**
+   * Legal facility slots ignoring spice cost (adjacency／ownership／blockers).
+   * @param {Side} side
+   */
+  _aiFacilitySlots(side) {
+    let n = 0;
+    for (let i = 0; i < this.claim.length; i++) {
+      if (this.claim[i] !== side) continue;
+      const c = i % COLS;
+      const r = (i / COLS) | 0;
+      if (this.occupied(c, r, true) || this.isCellBlocked(c, r)) continue;
+      if (this._facilityOrthoNeighbor(c, r)) continue;
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * Wild cells where a floor pad can be laid.
+   * @param {Side} side
+   * @returns {{ c: number, r: number }[]}
+   */
+  _aiPadSites(side) {
+    /** @type {{ c: number, r: number }[]} */
+    const cells = [];
+    const seen = new Set();
+    for (let i = 0; i < this.claim.length; i++) {
+      if (this.claim[i] !== side) continue;
+      const oc = i % COLS;
+      const or = (i / COLS) | 0;
+      for (const [dc, dr] of [
+        [0, 1],
+        [0, -1],
+        [1, 0],
+        [-1, 0],
+      ]) {
+        const c = oc + dc;
+        const r = or + dr;
+        if (c < 0 || r < 0 || c >= COLS || r >= ROWS) continue;
+        const key = `${c},${r}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (this.ownerAt(c, r) >= 0) continue;
+        if (this.isCellBlocked(c, r)) continue;
+        if (!this._sideKnowsCell(side, c, r)) continue;
+        cells.push({ c, r });
+      }
+    }
+    return cells;
+  }
+
+  /**
+   * @param {Side} side
+   * @param {BuildingKind} kind
+   * @param {{ c: number, r: number }[]} cells
+   */
+  _aiPlaceKind(side, kind, cells) {
+    const hq = this.buildings.find((b) => b.side === side && b.kind === "hq");
+    const bias = this._raidBias(side);
+    const ranked = cells.slice();
+    ranked.sort((a, b) => {
+      if (kind === "turret" && hq) {
+        const da = Math.abs(Math.hypot(a.c - hq.col, a.r - hq.row) - 2.8);
+        const db = Math.abs(Math.hypot(b.c - hq.col, b.r - hq.row) - 2.8);
+        return da - db || Math.random() - 0.5;
+      }
+      if (kind === "extractor") {
+        const as = this.isSpiceCell(a.c, a.r) ? 0 : 1;
+        const bs = this.isSpiceCell(b.c, b.r) ? 0 : 1;
+        if (as !== bs) return as - bs;
+      }
+      if (kind === "pad" && hq) {
+        // Grow outward; prefer spice／enemy-facing rim
+        const sa =
+          Math.hypot(a.c - hq.col, a.r - hq.row) +
+          (this.isSpiceCell(a.c, a.r) ? 8 : 0) +
+          (a.c - hq.col) * bias.x +
+          (a.r - hq.row) * bias.y;
+        const sb =
+          Math.hypot(b.c - hq.col, b.r - hq.row) +
+          (this.isSpiceCell(b.c, b.r) ? 8 : 0) +
+          (b.c - hq.col) * bias.x +
+          (b.r - hq.row) * bias.y;
+        return sb - sa || Math.random() - 0.5;
+      }
+      return Math.random() - 0.5;
+    });
+
+    const limit = kind === "pad" ? 40 : 24;
+    for (let i = 0; i < Math.min(limit, ranked.length); i++) {
+      const pick = ranked[i];
+      if (!this.canBuild(side, kind, pick.c, pick.r)) continue;
+      if (kind === "pad") this._claimPad(side, pick.c, pick.r, false);
+      else this._spawnBuilding(side, kind, pick.c, pick.r, false);
+      if (side === this.you) {
+        this.buildPick = kind;
+        this.message = `託管施工：${BUILDINGS[kind].name}（${BUILDINGS[kind].buildTime}s）`;
+      }
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -789,115 +2216,277 @@ export class SandFrontGame {
    */
   _aiTryBuild(side) {
     const f = this.factions[side];
-    if (!f?.alive) return;
+    if (!f?.alive || !this.hasHq(side) || this.paused) return;
     const own = this.buildings.filter((b) => b.side === side);
     const nExt = own.filter((b) => b.kind === "extractor").length;
     const nTur = own.filter((b) => b.kind === "turret").length;
+    const nSilo = own.filter((b) => b.kind === "silo").length;
     const nBar = own.filter((b) => b.kind === "barracks").length;
-    const hasHq = own.some((b) => b.kind === "hq");
-    const z = this.zones[side];
-    const threat = this.units.some(
-      (u) =>
-        u.side !== side &&
-        u.x >= z.c0 * CELL &&
-        u.x <= (z.c1 + 1) * CELL &&
-        u.y >= z.r0 * CELL &&
-        u.y <= (z.r1 + 1) * CELL,
-    );
+    const home = this._homePoint(side);
+    const slots = this._aiFacilitySlots(side);
+    const padSites = this._aiPadSites(side);
+    const canPad = padSites.length > 0 && f.spice >= BUILDINGS.pad.cost;
+
+    const threat = this.units.some((u) => {
+      if (u.side === side || u.hp <= 0) return false;
+      return Math.hypot(u.x - home.x, u.y - home.y) < 220;
+    });
+    const distantThreat = this.units.some((u) => {
+      if (u.side === side || u.hp <= 0) return false;
+      const d = Math.hypot(u.x - home.x, u.y - home.y);
+      return d > SILO_MIN_RANGE && d < SILO_MAX_RANGE;
+    });
+
+    const p = f.personality;
+    // Facility spacing leaves few legal slots long before the zone looks “full”
+    const needExpand =
+      canPad &&
+      (slots < 2 ||
+        (slots < 4 && own.length >= 5) ||
+        (slots < 6 && Math.random() < (p === "turtle" ? 0.55 : 0.35)));
 
     /** @type {BuildingKind} */
     let kind = "turret";
-    if (!hasHq && f.spice >= BUILDINGS.hq.cost) kind = "hq";
-    else if (own.length === 0) {
+    if (needExpand) {
+      kind = "pad";
+    } else if (own.length === 0) {
       kind = f.spice >= BUILDINGS.extractor.cost ? "extractor" : "turret";
-    } else if (threat || nTur < nExt + 1) kind = "turret";
+    } else if (threat || (p === "turtle" && nTur < nExt + 2) || nTur < nExt) {
+      kind = "turret";
+    } else if ((distantThreat || p === "turtle") && nSilo < (p === "turtle" ? 2 : 1) && nTur >= 1) {
+      kind = "silo";
+    } else if (p === "turtle" && nExt < 4) kind = "extractor";
+    else if (p === "rusher" && nBar < 2) kind = "barracks";
     else if (nExt < 3) kind = "extractor";
-    else if (nBar < 2) kind = "barracks";
+    else if (nBar < (p === "rusher" ? 3 : 2)) kind = "barracks";
+    else if (nSilo < 1 && f.spice >= BUILDINGS.silo.cost) kind = "silo";
+    else if (canPad && slots < 5) kind = "pad";
     else if (nTur < 5) kind = "turret";
     else if (nExt < 4) kind = "extractor";
+    else if (canPad && Math.random() < 0.3) kind = "pad";
     else kind = Math.random() > 0.45 ? "turret" : "barracks";
 
     if (f.spice < BUILDINGS[kind].cost) {
-      if (f.spice >= BUILDINGS.extractor.cost) kind = "extractor";
+      if (canPad && slots < 5) kind = "pad";
+      else if (f.spice >= BUILDINGS.extractor.cost) kind = "extractor";
       else if (f.spice >= BUILDINGS.turret.cost) kind = "turret";
+      else if (canPad) kind = "pad";
       else return;
     }
 
-    const cells = [];
-    for (let r = z.r0; r <= z.r1; r++) {
-      for (let c = z.c0; c <= z.c1; c++) {
-        if (!this.occupied(c, r)) cells.push({ c, r });
-      }
-    }
-    if (!cells.length) return;
-
-    const midR = (z.r0 + z.r1) / 2;
-    const midC = (z.c0 + z.c1) / 2;
-    cells.sort((a, b) => {
-      if (kind === "turret") {
-        // Prefer toward map center
-        const da = Math.hypot(a.c - (COLS - 1) / 2, a.r - (ROWS - 1) / 2);
-        const db = Math.hypot(b.c - (COLS - 1) / 2, b.r - (ROWS - 1) / 2);
-        return da - db || Math.random() - 0.5;
-      }
-      if (kind === "extractor" || kind === "hq") {
-        const da = Math.hypot(a.c - midC, a.r - midR);
-        const db = Math.hypot(b.c - midC, b.r - midR);
-        return db - da || Math.random() - 0.5;
-      }
-      return Math.random() - 0.5;
-    });
-
-    for (let i = 0; i < Math.min(10, cells.length); i++) {
-      const pick = cells[i];
-      if (!this.canBuild(side, kind, pick.c, pick.r)) continue;
-      this._spawnBuilding(side, kind, pick.c, pick.r, false);
-      if (side === this.you) {
-        this.buildPick = kind;
-        this.message = `託管建設：${BUILDINGS[kind].name}`;
-      }
+    /** @type {{ c: number, r: number }[]} */
+    const cells =
+      kind === "pad"
+        ? padSites
+        : (() => {
+            /** @type {{ c: number, r: number }[]} */
+            const list = [];
+            for (let i = 0; i < this.claim.length; i++) {
+              if (this.claim[i] !== side) continue;
+              const c = i % COLS;
+              const r = (i / COLS) | 0;
+              if (!this.occupied(c, r, true) && !this.isCellBlocked(c, r)) list.push({ c, r });
+            }
+            return list;
+          })();
+    if (!cells.length) {
+      if (kind !== "pad" && canPad) this._aiPlaceKind(side, "pad", padSites);
       return;
     }
+
+    if (this._aiPlaceKind(side, kind, cells)) return;
+    // Wanted a facility but spacing blocked every cell → expand rim
+    if (kind !== "pad" && canPad) this._aiPlaceKind(side, "pad", padSites);
+  }
+
+  /**
+   * @param {Side} side
+   */
+  _aiPickIntent(side) {
+    const f = this.factions[side];
+    const foeUnits = this.units.filter((u) => u.side !== side && u.hp > 0).length;
+    const foeAir = this.units.filter((u) => u.side !== side && u.domain === "air").length;
+    const p = f.personality;
+    if (foeAir >= 2 && Math.random() < 0.4) {
+      return /** @type {RaidIntent} */ ("intercept");
+    }
+    if (p === "turtle") {
+      if (foeUnits >= 3) return /** @type {RaidIntent} */ ("intercept");
+      if (Math.random() < 0.2) return /** @type {RaidIntent} */ ("air");
+      return Math.random() < 0.3
+        ? /** @type {RaidIntent} */ ("scout")
+        : /** @type {RaidIntent} */ ("assault");
+    }
+    if (p === "rusher") {
+      const r = Math.random();
+      if (r < 0.35) return /** @type {RaidIntent} */ ("air");
+      if (r < 0.8) return /** @type {RaidIntent} */ ("assault");
+      return /** @type {RaidIntent} */ ("intercept");
+    }
+    if (foeUnits >= 4) return /** @type {RaidIntent} */ ("intercept");
+    if (Math.random() < 0.22) return /** @type {RaidIntent} */ ("air");
+    if (Math.random() < 0.2) return /** @type {RaidIntent} */ ("scout");
+    return /** @type {RaidIntent} */ ("assault");
   }
 
   /**
    * @param {Side} side
    */
   _aiTryRaid(side) {
-    if (!this.canRaid(side)) return;
     const f = this.factions[side];
+    if (!f?.alive || !this.hasHq(side)) return;
     const own = this.buildings.filter((b) => b.side === side);
-    const foes = this.buildings.filter((b) => b.side !== side);
+    const foes = this.buildings.filter((b) => b.side !== side && b.kind === "hq");
     if (!own.length || !foes.length) return;
 
-    const reserve = BUILDINGS.turret.cost + 10;
-    if (f.spice < this.raidCost(side) + reserve && own.length < 4) return;
-    if (f.spice < this.raidCost(side) + 8) return;
+    const intent = this._aiPickIntent(side);
+    const cost = this.raidCost(side, intent);
+    const reserve =
+      f.personality === "turtle"
+        ? BUILDINGS.turret.cost + 20
+        : f.personality === "rusher"
+          ? 12
+          : BUILDINGS.turret.cost + 10;
+    if (f.spice < cost + reserve && own.length < 4 && intent !== "scout") return;
+    if (f.spice < cost + 6) return;
+    if (f.raidCool > 0 || f.produce) return;
 
-    this._launchRaid(side, true);
+    this._launchRaid(side, intent, true);
   }
 
   /** @param {number} dt */
   _tickTurrets(dt) {
     for (const b of this.buildings) {
-      if (b.kind !== "turret") continue;
+      if (b.muzzle > 0) b.muzzle -= dt;
+      if (b.kind === "extractor" && this.isBuilt(b)) b.spin += dt * 2.8;
+      if ((b.kind === "hq" || b.kind === "silo") && this.isBuilt(b)) b.spin += dt * 0.7;
+      if (b.kind !== "turret" || !this.isBuilt(b)) continue;
       b.cool -= dt;
-      if (b.cool > 0) continue;
-      const foes = this.units.filter((u) => u.side !== b.side && u.hp > 0);
       let best = null;
-      let bestD = 96;
-      for (const u of foes) {
+      let bestD = 104;
+      for (const u of this.units) {
+        if (u.side === b.side || u.hp <= 0) continue;
+        if (!this._sideSeesNow(b.side, u.x, u.y)) continue;
         const d = Math.hypot(u.x - b.x, u.y - b.y);
         if (d < bestD) {
           bestD = d;
           best = u;
         }
       }
-      if (!best) continue;
-      b.cool = 0.55;
+      if (best) {
+        const want = Math.atan2(best.y - b.y, best.x - b.x);
+        b.aim = turnToward(b.aim, want, dt * 5.5);
+      } else {
+        b.aim += dt * 0.35;
+      }
+      if (b.cool > 0 || !best) continue;
+      b.cool = 0.5;
+      b.muzzle = 0.08;
       const shot = this.factions[b.side]?.shot ?? "#f0e6a8";
-      this._fireShot(b.x, b.y, best.x, best.y, b.side, 11, shot);
-      this.events.push({ type: "shoot" });
+      const muzzleX = b.x + Math.cos(b.aim) * 14;
+      const muzzleY = b.y + Math.sin(b.aim) * 14;
+      this._fireShot(muzzleX, muzzleY, best.x, best.y, b.side, 11, shot, "turret");
+      this.events.push({ type: "shoot", source: "turret" });
+    }
+  }
+
+  /** Long-range missile silos — never engage inside min range. */
+  _tickSilos(dt) {
+    for (const b of this.buildings) {
+      if (b.kind !== "silo" || !this.isBuilt(b)) continue;
+      b.cool -= dt;
+      const tgt = this._siloPickTarget(b);
+      if (tgt) {
+        const want = Math.atan2(tgt.y - b.y, tgt.x - b.x);
+        b.aim = turnToward(b.aim, want, dt * 2.2);
+      } else {
+        b.aim += dt * 0.25;
+      }
+      if (b.cool > 0 || !tgt) continue;
+      b.cool = 2.7 + Math.random() * 0.5;
+      b.muzzle = 0.18;
+      this._fireMissile(b, tgt);
+      this.events.push({ type: "shoot", source: "missile" });
+    }
+  }
+
+  /**
+   * @param {Building} silo
+   * @returns {{ x: number, y: number, id: number, kind: 'unit'|'building' } | null}
+   */
+  _siloPickTarget(silo) {
+    /** @type {{ x: number, y: number, id: number, kind: 'unit'|'building', score: number } | null} */
+    let best = null;
+    for (const u of this.units) {
+      if (u.side === silo.side || u.hp <= 0) continue;
+      if (!this._sideSeesNow(silo.side, u.x, u.y)) continue;
+      const d = Math.hypot(u.x - silo.x, u.y - silo.y);
+      if (d < SILO_MIN_RANGE || d > SILO_MAX_RANGE) continue;
+      let score = d;
+      if (u.domain === "air") score *= 0.7;
+      if (best == null || score < best.score) {
+        best = { x: u.x, y: u.y, id: u.id, kind: "unit", score };
+      }
+    }
+    for (const ob of this.buildings) {
+      if (ob.side === silo.side) continue;
+      // Missiles need scouted／visible intel — no fog cheats
+      if (!this._sideKnowsWorld(silo.side, ob.x, ob.y)) continue;
+      const d = Math.hypot(ob.x - silo.x, ob.y - silo.y);
+      if (d < SILO_MIN_RANGE || d > SILO_MAX_RANGE) continue;
+      let score = d * (ob.kind === "hq" ? 0.75 : ob.kind === "pad" ? 1.45 : 1.05);
+      if (best == null || score < best.score) {
+        best = { x: ob.x, y: ob.y, id: ob.id, kind: "building", score };
+      }
+    }
+    return best ? { x: best.x, y: best.y, id: best.id, kind: best.kind } : null;
+  }
+
+  /**
+   * @param {Building} silo
+   * @param {{ x: number, y: number, id: number, kind: 'unit'|'building' }} tgt
+   */
+  _fireMissile(silo, tgt) {
+    const ang = silo.aim;
+    const x0 = silo.x + Math.cos(ang) * 10;
+    const y0 = silo.y + Math.sin(ang) * 10;
+    const speed = 95;
+    const luck = 0.85 + Math.random() * 0.35;
+    const color = this.factions[silo.side]?.shot ?? "#e0c0ff";
+    this.shots.push({
+      x: x0,
+      y: y0,
+      vx: Math.cos(ang) * speed,
+      vy: Math.sin(ang) * speed,
+      life: 3.8,
+      maxLife: 3.8,
+      dmg: 34 * luck,
+      side: silo.side,
+      color,
+      ang,
+      kind: "missile",
+      targetId: tgt.id,
+      targetKind: tgt.kind,
+      speed,
+      smokeT: 0,
+    });
+    this._emitMuzzle(x0, y0, ang, "#ffe8a0");
+    // Launch plume
+    for (let i = 0; i < 6; i++) {
+      this.particles.push({
+        x: x0,
+        y: y0,
+        vx: -Math.cos(ang) * (20 + Math.random() * 40) + (Math.random() - 0.5) * 20,
+        vy: -Math.sin(ang) * (20 + Math.random() * 40) + (Math.random() - 0.5) * 20,
+        life: 0.4 + Math.random() * 0.3,
+        maxLife: 0.7,
+        color: "#ccc",
+        kind: "smoke",
+        size: 8 + Math.random() * 8,
+        rot: Math.random(),
+        frame: 0,
+        smoke: "white",
+      });
     }
   }
 
@@ -909,51 +2498,179 @@ export class SandFrontGame {
    * @param {Side} side
    * @param {number} dmg
    * @param {string} color
+   * @param {'unit'|'turret'|'air'} [source]
    */
-  _fireShot(x0, y0, x1, y1, side, dmg, color) {
+  _fireShot(x0, y0, x1, y1, side, dmg, color, source = "unit") {
     const dx = x1 - x0;
     const dy = y1 - y0;
     const len = Math.hypot(dx, dy) || 1;
-    const sp = 220;
+    const sp = source === "turret" ? 280 : source === "air" ? 320 : 240;
     const luck = 0.75 + Math.random() * 0.5;
+    const ang = Math.atan2(dy, dx);
+    // Air strafe: slight lateral scatter so bursts read as gunfire
+    const spray = source === "air" ? (Math.random() - 0.5) * 0.12 : 0;
+    const fang = ang + spray;
+    const life = source === "air" ? 0.55 : 0.85;
     this.shots.push({
       x: x0,
       y: y0,
-      vx: (dx / len) * sp,
-      vy: (dy / len) * sp,
-      life: 0.9,
+      vx: Math.cos(fang) * sp,
+      vy: Math.sin(fang) * sp,
+      life,
+      maxLife: life,
       dmg: dmg * luck,
       side,
-      color,
+      color: source === "air" ? "#ffe08a" : color,
+      ang: fang,
+      kind: "shell",
+      targetId: null,
+      targetKind: null,
+      speed: sp,
+      smokeT: 0,
+      source,
     });
+    this._emitMuzzle(x0, y0, fang, source === "air" ? "#ffe08a" : color);
+    if (source === "air") {
+      for (let i = 0; i < 3; i++) {
+        this.particles.push({
+          x: x0 + Math.cos(fang) * (4 + i * 3),
+          y: y0 + Math.sin(fang) * (4 + i * 3),
+          vx: Math.cos(fang) * (40 + Math.random() * 40),
+          vy: Math.sin(fang) * (40 + Math.random() * 40),
+          life: 0.08 + Math.random() * 0.06,
+          maxLife: 0.14,
+          color: "#fff6c8",
+          kind: "spark",
+          size: 2 + Math.random() * 2,
+          rot: 0,
+          frame: 0,
+          smoke: "yellow",
+        });
+      }
+    }
   }
 
   /** @param {number} dt */
   _tickUnits(dt) {
+    this._refreshGroundOccupy();
     for (const u of this.units) {
       if (u.hp <= 0) continue;
       u.cool -= dt;
       if (u.flash > 0) u.flash -= dt;
+      if (u.muzzle > 0) u.muzzle -= dt;
+      u.dustT -= dt;
 
       this._retarget(u);
       const tgt = this._resolveTarget(u);
       if (!tgt) {
-        const bias = this._raidBias(u.side);
-        this._steer(u, u.x + bias.x * 80, u.y + bias.y * 80, dt);
+        u.huntT -= dt;
+        this._ensureHuntPoint(u);
+        this._steer(u, u.huntX, u.huntY, dt);
         continue;
       }
 
+      const wantAim = Math.atan2(tgt.y - u.y, tgt.x - u.x);
+      u.aim = turnToward(u.aim, wantAim, dt * (u.domain === "air" ? 9 : 6));
+
       const d = Math.hypot(tgt.x - u.x, tgt.y - u.y);
+      if (u.intent === "scout" && d > u.range * 1.1) {
+        this._steer(u, tgt.x, tgt.y, dt);
+        continue;
+      }
       if (d > u.range * 0.85) {
         this._steer(u, tgt.x, tgt.y, dt);
       } else if (u.cool <= 0) {
-        u.cool = 0.48 + Math.random() * 0.25;
-        const color = this.factions[u.side]?.shot ?? "#eee";
-        this._fireShot(u.x, u.y, tgt.x, tgt.y, u.side, u.dmg, color);
-        this.events.push({ type: "shoot" });
+        if (u.domain === "air") {
+          // Strafing run: nose toward target, twin rapid bolts
+          u.facing = turnToward(u.facing, wantAim, dt * 14);
+          u.cool = 0.2 + Math.random() * 0.08;
+          u.muzzle = 0.2;
+          const color = this.factions[u.side]?.shot ?? "#eee";
+          const mx = u.x + Math.cos(u.aim) * 16;
+          const my = u.y + Math.sin(u.aim) * 16;
+          const px = -Math.sin(u.aim) * 4;
+          const py = Math.cos(u.aim) * 4;
+          this._fireShot(mx + px, my + py, tgt.x, tgt.y, u.side, u.dmg * 0.55, color, "air");
+          this._fireShot(mx - px, my - py, tgt.x, tgt.y, u.side, u.dmg * 0.55, color, "air");
+          this.events.push({ type: "shoot", source: "air" });
+        } else {
+          u.cool = 0.48 + Math.random() * 0.25;
+          u.muzzle = 0.1;
+          const color = this.factions[u.side]?.shot ?? "#eee";
+          const mx = u.x + Math.cos(u.aim) * 9;
+          const my = u.y + Math.sin(u.aim) * 9;
+          this._fireShot(mx, my, tgt.x, tgt.y, u.side, u.dmg, color, "unit");
+          this.events.push({ type: "shoot", source: "unit" });
+        }
+      } else if (u.domain === "air") {
+        // Keep banking toward target while in gun range
+        u.facing = turnToward(u.facing, wantAim, dt * 6);
       }
+      // Keep dynamic occupancy fresh for following units this frame
+      if (u.domain !== "air") this._refreshGroundOccupy();
     }
     this.units = this.units.filter((u) => u.hp > 0);
+    this._resolveGroundOverlaps();
+  }
+
+  /**
+   * Hard separation: ground tanks may not occupy the same space.
+   * @param {number} wx
+   * @param {number} wy
+   * @param {Unit} self
+   * @param {number} [pad]
+   */
+  /**
+   * @param {number} wx
+   * @param {number} wy
+   * @param {Unit | null} self
+   * @param {number} [pad]
+   * @param {number} [selfR]
+   */
+  _groundUnitClear(wx, wy, self, pad = 0.5, selfR = 6) {
+    const r0 = self?.r ?? selfR;
+    for (const o of this.units) {
+      if (o === self || o.hp <= 0 || o.domain === "air") continue;
+      const need = r0 + o.r + pad;
+      if (Math.hypot(o.x - wx, o.y - wy) < need) return false;
+    }
+    return true;
+  }
+
+  /** Push overlapping ground units apart after movement. */
+  _resolveGroundOverlaps() {
+    const ground = this.units.filter((u) => u.domain !== "air" && u.hp > 0);
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < ground.length; i++) {
+        for (let j = i + 1; j < ground.length; j++) {
+          const a = ground[i];
+          const b = ground[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let d = Math.hypot(dx, dy);
+          const minD = a.r + b.r + 1.5;
+          if (d >= minD) continue;
+          if (d < 0.05) {
+            const ang = (a.id * 1.7 + b.id) % (Math.PI * 2);
+            dx = Math.cos(ang);
+            dy = Math.sin(ang);
+            d = 0.05;
+          }
+          const push = (minD - d) * 0.52;
+          const nx = dx / d;
+          const ny = dy / d;
+          a.x -= nx * push;
+          a.y -= ny * push;
+          b.x += nx * push;
+          b.y += ny * push;
+        }
+      }
+    }
+    for (const u of ground) {
+      u.x = Math.max(10, Math.min(WORLD_W - 10, u.x));
+      u.y = Math.max(10, Math.min(WORLD_H - 10, u.y));
+      if (this.worldBlocked(u.x, u.y, 4)) this._unstickUnit(u);
+    }
   }
 
   /** @param {Unit} u */
@@ -962,24 +2679,52 @@ export class SandFrontGame {
       const still = this._resolveTarget(u);
       if (still) return;
     }
-    const foeUnits = this.units.filter((o) => o.side !== u.side && o.hp > 0);
-    const foeBuild = this.buildings.filter((b) => b.side !== u.side);
     let best = null;
-    let bestD = Infinity;
+    let bestScore = Infinity;
     /** @type {'unit'|'building'|null} */
     let kind = null;
-    for (const o of foeUnits) {
+
+    const scoreOf = (d, type, bKind, foe) => {
+      if (u.intent === "assault" || u.intent === "air") {
+        if (type === "building" && bKind === "hq") return d * 0.55;
+        if (type === "building" && bKind === "pad") return d * 1.2;
+        if (type === "building") return d * 0.85;
+        return d * 1.25;
+      }
+      if (u.intent === "intercept") {
+        if (type === "unit") {
+          const airBonus = foe && foe.domain === "air" ? 0.75 : 1;
+          return d * 0.65 * airBonus;
+        }
+        if (type === "building" && bKind === "hq") return d * 1.1;
+        if (type === "building" && bKind === "pad") return d * 1.6;
+        return d * 1.35;
+      }
+      if (type === "building" && bKind === "hq") return d * 0.7;
+      if (type === "building" && bKind === "pad") return d * 1.4;
+      if (type === "unit") return d * 1.5;
+      return d;
+    };
+
+    // Units: live contact only. Buildings: sticky intel (scouted) OK.
+    for (const o of this.units) {
+      if (o.side === u.side || o.hp <= 0) continue;
+      if (!this._sideSeesNow(u.side, o.x, o.y)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
-      if (d < bestD) {
-        bestD = d;
+      const s = scoreOf(d, "unit", null, o);
+      if (s < bestScore) {
+        bestScore = s;
         best = o;
         kind = "unit";
       }
     }
-    for (const b of foeBuild) {
-      const d = Math.hypot(b.x - u.x, b.y - u.y) * 1.05;
-      if (d < bestD) {
-        bestD = d;
+    for (const b of this.buildings) {
+      if (b.side === u.side) continue;
+      if (!this._sideKnowsWorld(u.side, b.x, b.y)) continue;
+      const d = Math.hypot(b.x - u.x, b.y - u.y);
+      const s = scoreOf(d, "building", b.kind, null);
+      if (s < bestScore) {
+        bestScore = s;
         best = b;
         kind = "building";
       }
@@ -1000,9 +2745,21 @@ export class SandFrontGame {
   _resolveTarget(u) {
     if (u.targetId == null || !u.targetKind) return null;
     if (u.targetKind === "unit") {
-      return this.units.find((o) => o.id === u.targetId && o.hp > 0) || null;
+      const o = this.units.find((x) => x.id === u.targetId && x.hp > 0) || null;
+      if (!o || !this._sideSeesNow(u.side, o.x, o.y)) {
+        u.targetId = null;
+        u.targetKind = null;
+        return null;
+      }
+      return o;
     }
-    return this.buildings.find((b) => b.id === u.targetId) || null;
+    const b = this.buildings.find((x) => x.id === u.targetId) || null;
+    if (!b || !this._sideKnowsWorld(u.side, b.x, b.y)) {
+      u.targetId = null;
+      u.targetKind = null;
+      return null;
+    }
+    return b;
   }
 
   /**
@@ -1017,35 +2774,230 @@ export class SandFrontGame {
     const len = Math.hypot(dx, dy) || 1;
     let ax = dx / len;
     let ay = dy / len;
+
+    // Separation — ground tanks hard-avoid all other ground units
     for (const o of this.units) {
-      if (o === u || o.side !== u.side) continue;
+      if (o === u || o.hp <= 0) continue;
       const ddx = u.x - o.x;
       const ddy = u.y - o.y;
-      const d = Math.hypot(ddx, ddy);
-      if (d > 0 && d < 18) {
-        ax += (ddx / d) * 0.4;
-        ay += (ddy / d) * 0.4;
+      const d = Math.hypot(ddx, ddy) || 0.01;
+      if (u.domain !== "air" && o.domain !== "air") {
+        const minD = u.r + o.r + 2;
+        if (d < minD * 2.2) {
+          const push = d < minD ? 3.2 + ((minD - d) / minD) * 2.8 : 1.15;
+          ax += (ddx / d) * push;
+          ay += (ddy / d) * push;
+          // Side-step bias so two tanks don't freeze nose-to-nose
+          if (d < minD * 1.4) {
+            ax += (-ddy / d) * 0.55;
+            ay += (ddx / d) * 0.55;
+          }
+        }
+      } else if (u.domain === "air" && o.domain === "air" && d < 22) {
+        ax += (ddx / d) * 0.55;
+        ay += (ddy / d) * 0.55;
       }
     }
+
+    // Ground units: grid A* (static＋tanks) + local slide
+    if (u.domain !== "air") {
+      u.pathAge += dt;
+      const moved = Math.hypot(u.x - u.prevX, u.y - u.prevY);
+      if (moved < u.speed * dt * 0.22) u.stuckT += dt;
+      else u.stuckT = Math.max(0, u.stuckT - dt * 0.8);
+      u.prevX = u.x;
+      u.prevY = u.y;
+
+      if (this.worldBlocked(u.x, u.y, 4) || !this._groundUnitClear(u.x, u.y, u, 0.15)) {
+        this._unstickUnit(u);
+      }
+
+      const here = worldToCell(u.x, u.y);
+      const goal = worldToCell(tx, ty);
+      if (here && goal) {
+        let pathBlocked = false;
+        if (u.path && u.pathI < u.path.length) {
+          const wp = u.path[u.pathI];
+          if (this.isGroundBlocked(wp.col, wp.row) || this._cellHasOtherTank(wp.col, wp.row, u.id)) {
+            pathBlocked = true;
+          }
+        }
+        const goalShift =
+          u.pathGc < 0 || Math.abs(u.pathGc - goal.col) + Math.abs(u.pathGr - goal.row) >= 2;
+        const needPath =
+          !u.path ||
+          pathBlocked ||
+          u.stuckT > 0.32 ||
+          (goalShift && u.pathAge > 0.22) ||
+          u.pathAge > 0.85 ||
+          (u.pathI >= u.path.length && u.pathAge > 0.15);
+
+        if (needPath) {
+          if (u.stuckT > 0.32) {
+            this._unstickUnit(u);
+            u.stuckT = 0;
+            this._refreshGroundOccupy();
+          }
+          const h2 = worldToCell(u.x, u.y) || here;
+          u.path = this._findPathForUnit(h2.col, h2.row, goal.col, goal.row, u);
+          u.pathI = u.path && u.path.length > 1 ? 1 : 0;
+          u.pathGc = goal.col;
+          u.pathGr = goal.row;
+          u.pathAge = 0;
+        }
+
+        if (this._lineClear(here.col, here.row, goal.col, goal.row, u.id, true)) {
+          ax = dx / len;
+          ay = dy / len;
+        } else if (u.path && u.path.length) {
+          while (u.pathI < u.path.length) {
+            const wp = cellCenter(u.path[u.pathI].col, u.path[u.pathI].row);
+            if (Math.hypot(wp.x - u.x, wp.y - u.y) < CELL * 0.4) u.pathI++;
+            else break;
+          }
+          if (u.pathI < u.path.length) {
+            const a = u.path[u.pathI];
+            let lx = a.col * CELL + CELL / 2;
+            let ly = a.row * CELL + CELL / 2;
+            if (u.pathI + 1 < u.path.length) {
+              const b = u.path[u.pathI + 1];
+              if (!this._cellHasOtherTank(b.col, b.row, u.id)) {
+                lx = (lx + b.col * CELL + CELL / 2) * 0.5;
+                ly = (ly + b.row * CELL + CELL / 2) * 0.5;
+              }
+            }
+            const pdx = lx - u.x;
+            const pdy = ly - u.y;
+            const pl = Math.hypot(pdx, pdy) || 1;
+            ax = pdx / pl;
+            ay = pdy / pl;
+          }
+        }
+      }
+
+      // Soft push from nearby blocked cells
+      const cell = worldToCell(u.x, u.y);
+      if (cell) {
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            if (!this.isGroundBlocked(cell.col + dc, cell.row + dr)) continue;
+            const ox = (cell.col + dc) * CELL + CELL / 2;
+            const oy = (cell.row + dr) * CELL + CELL / 2;
+            const ddx = u.x - ox;
+            const ddy = u.y - oy;
+            const d = Math.hypot(ddx, ddy);
+            if (d > 0 && d < CELL * 1.35) {
+              ax += (ddx / d) * 1.5;
+              ay += (ddy / d) * 1.5;
+            }
+          }
+        }
+      }
+    }
+
     const al = Math.hypot(ax, ay) || 1;
-    u.x += (ax / al) * u.speed * dt;
-    u.y += (ay / al) * u.speed * dt;
-    u.x = Math.max(10, Math.min(WORLD_W - 10, u.x));
-    u.y = Math.max(10, Math.min(WORLD_H - 10, u.y));
+    let nx = ax / al;
+    let ny = ay / al;
+    const step = u.speed * dt;
+    let nxPos = u.x + nx * step;
+    let nyPos = u.y + ny * step;
+
+    if (u.domain !== "air") {
+      const blockedTerrain = this.worldBlocked(nxPos, nyPos, 5);
+      const blockedUnit = !this._groundUnitClear(nxPos, nyPos, u, 0.35);
+      if (blockedTerrain || blockedUnit) {
+        const slid = this._groundSlideMove(u, nx, ny, step);
+        nxPos = slid.x;
+        nyPos = slid.y;
+        nx = slid.nx;
+        ny = slid.ny;
+        if (!slid.ok) u.stuckT += dt * 0.65;
+      }
+    }
+
+    u.x = Math.max(10, Math.min(WORLD_W - 10, nxPos));
+    u.y = Math.max(10, Math.min(WORLD_H - 10, nyPos));
+    u.facing = turnToward(u.facing, Math.atan2(ny, nx), dt * (u.domain === "air" ? 5 : 7));
+    if (u.domain === "air") {
+      u.bob += dt * 5;
+    } else if (u.dustT <= 0) {
+      u.dustT = 0.05 + Math.random() * 0.04;
+      this._emitDust(u.x - nx * 6, u.y - ny * 6, 1);
+    }
   }
 
   /** @param {number} dt */
   _tickShots(dt) {
     for (const s of this.shots) {
+      const px = s.x;
+      const py = s.y;
+
+      if (s.kind === "missile") {
+        let tx = s.x + s.vx;
+        let ty = s.y + s.vy;
+        if (s.targetId != null && s.targetKind) {
+          const tgt =
+            s.targetKind === "unit"
+              ? this.units.find((o) => o.id === s.targetId && o.hp > 0)
+              : this.buildings.find((b) => b.id === s.targetId);
+          if (tgt) {
+            tx = tgt.x;
+            ty = tgt.y;
+          } else {
+            s.targetId = null;
+            s.targetKind = null;
+          }
+        }
+        const want = Math.atan2(ty - s.y, tx - s.x);
+        s.ang = turnToward(s.ang, want, dt * 3.8);
+        s.speed = Math.min(220, s.speed + 70 * dt);
+        s.vx = Math.cos(s.ang) * s.speed;
+        s.vy = Math.sin(s.ang) * s.speed;
+        s.smokeT -= dt;
+        if (s.smokeT <= 0) {
+          s.smokeT = 0.04;
+          this.particles.push({
+            x: px - Math.cos(s.ang) * 6,
+            y: py - Math.sin(s.ang) * 6,
+            vx: (Math.random() - 0.5) * 12,
+            vy: (Math.random() - 0.5) * 12 - 8,
+            life: 0.35 + Math.random() * 0.2,
+            maxLife: 0.55,
+            color: "#bbb",
+            kind: "smoke",
+            size: 6 + Math.random() * 6,
+            rot: Math.random(),
+            frame: 0,
+            smoke: Math.random() > 0.6 ? "orange" : "white",
+          });
+        }
+      } else if (Math.random() < 0.55) {
+        this.particles.push({
+          x: px,
+          y: py,
+          vx: -s.vx * 0.05 + (Math.random() - 0.5) * 20,
+          vy: -s.vy * 0.05 + (Math.random() - 0.5) * 20,
+          life: 0.12 + Math.random() * 0.08,
+          maxLife: 0.2,
+          color: s.color,
+          kind: "spark",
+          size: 1.5 + Math.random(),
+          rot: 0,
+          frame: 0,
+          smoke: "yellow",
+        });
+      }
+
       s.x += s.vx * dt;
       s.y += s.vy * dt;
       s.life -= dt;
       if (s.life <= 0) continue;
 
+      const hitR = s.kind === "missile" ? 10 : 3;
       let hit = false;
       for (const u of this.units) {
         if (u.side === s.side || u.hp <= 0) continue;
-        if (Math.hypot(u.x - s.x, u.y - s.y) < u.r + 3) {
+        if (Math.hypot(u.x - s.x, u.y - s.y) < u.r + hitR) {
           this._damageUnit(u, s.dmg, s.side);
           hit = true;
           break;
@@ -1054,14 +3006,22 @@ export class SandFrontGame {
       if (!hit) {
         for (const b of this.buildings) {
           if (b.side === s.side) continue;
-          if (Math.hypot(b.x - s.x, b.y - s.y) < CELL * 0.42) {
+          if (Math.hypot(b.x - s.x, b.y - s.y) < CELL * (s.kind === "missile" ? 0.55 : 0.42)) {
             this._damageBuilding(b, s.dmg, s.side);
             hit = true;
             break;
           }
         }
       }
-      if (hit) s.life = 0;
+      if (hit) {
+        if (s.kind === "missile") {
+          this._boom(s.x, s.y, 22, "blast");
+          this.shake = Math.max(this.shake, 0.28);
+        } else {
+          this._emitSparks(s.x, s.y, s.color, 6);
+        }
+        s.life = 0;
+      }
     }
     this.shots = this.shots.filter((s) => s.life > 0);
   }
@@ -1076,9 +3036,9 @@ export class SandFrontGame {
     u.flash = 0.12;
     this.events.push({ type: "hit" });
     if (u.hp <= 0) {
-      this._boom(u.x, u.y, 14);
+      this._boom(u.x, u.y, 16, "blast");
       if (from === this.you) this.score += 12;
-      this.events.push({ type: "explode" });
+      this.events.push({ type: "explode", scale: "unit" });
     }
   }
 
@@ -1092,20 +3052,147 @@ export class SandFrontGame {
     b.flash = 0.15;
     this.events.push({ type: "hit" });
     if (b.hp <= 0) {
-      this._boom(b.x, b.y, 22);
-      this.shake = 0.35;
+      const isPad = b.kind === "pad";
+      this._boom(b.x, b.y, b.kind === "hq" ? 36 : isPad ? 16 : 24, b.kind === "hq" ? "hq" : "blast");
+      this.shake = b.kind === "hq" ? 0.7 : isPad ? 0.22 : 0.4;
       if (from === this.you) {
-        this.score += b.kind === "hq" ? 80 : 25;
-        this.factions[this.you].spice += 8;
+        this.score += b.kind === "hq" ? 120 : isPad ? 10 : 25;
+        this.factions[this.you].spice += b.kind === "hq" ? 20 : isPad ? 3 : 8;
       }
       const victim = this.factions[b.side]?.name ?? "敵方";
+      const kind = b.kind;
+      const side = b.side;
+      const col = b.col;
+      const row = b.row;
       this.buildings = this.buildings.filter((x) => x.id !== b.id);
-      this.events.push({ type: "explode", kind: b.kind, side: b.side });
-      this.message =
-        b.side === this.you
-          ? `${BUILDINGS[b.kind].name} 被摧毀`
-          : `摧毀 ${victim} ${BUILDINGS[b.kind].name}`;
+      if (isPad) {
+        // Destroyed floor → lose that land
+        if (this.ownerAt(col, row) === side) {
+          this.claim[row * COLS + col] = -1;
+          this.floorPad[row * COLS + col] = 0;
+        }
+      }
+      this._rebuildStruct();
+      this.events.push({ type: "explode", kind, side });
+
+      if (kind === "hq") {
+        this._eliminate(side, from);
+      } else {
+        let msg =
+          side === this.you
+            ? `${BUILDINGS[kind].name} 被摧毀`
+            : `摧毀 ${victim} ${BUILDINGS[kind].name}`;
+        let log =
+          side === this.you
+            ? `我方${BUILDINGS[kind].name}被毀`
+            : `摧毀${victim}${BUILDINGS[kind].name}`;
+        // Floors must stay 4-connected to HQ; cut-off plates collapse
+        const culled = isPad ? this._cullOrphanClaims(side) : 0;
+        if (culled > 0) {
+          msg += ` · 連鎖失地 ${culled}`;
+          log += `·連鎖${culled}`;
+        }
+        this.message = msg;
+        if (side === this.you || from === this.you) this.pushLog(log);
+      }
     }
+  }
+
+  /**
+   * Drop claim／pads／facilities not 4-connected to HQ through owned floor.
+   * @param {Side} side
+   * @returns {number} cells culled
+   */
+  _cullOrphanClaims(side) {
+    const hq = this.buildings.find((b) => b.side === side && b.kind === "hq" && b.hp > 0);
+    if (!hq) return 0;
+
+    const seen = new Uint8Array(COLS * ROWS);
+    /** @type {number[]} */
+    const q = [hq.row * COLS + hq.col];
+    seen[q[0]] = 1;
+    let qi = 0;
+    while (qi < q.length) {
+      const cur = q[qi++];
+      const c = cur % COLS;
+      const r = (cur / COLS) | 0;
+      for (const [dc, dr] of [
+        [0, 1],
+        [0, -1],
+        [1, 0],
+        [-1, 0],
+      ]) {
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nr < 0 || nc >= COLS || nr >= ROWS) continue;
+        if (this.ownerAt(nc, nr) !== side) continue;
+        const ni = nr * COLS + nc;
+        if (seen[ni]) continue;
+        seen[ni] = 1;
+        q.push(ni);
+      }
+    }
+
+    /** @type {number[]} */
+    const orphans = [];
+    for (let i = 0; i < this.claim.length; i++) {
+      if (this.claim[i] === side && !seen[i]) orphans.push(i);
+    }
+    if (!orphans.length) return 0;
+
+    /** @type {Set<number>} */
+    const doomedIds = new Set();
+    for (const i of orphans) {
+      const c = i % COLS;
+      const r = (i / COLS) | 0;
+      for (const b of this.buildings) {
+        if (b.side === side && b.col === c && b.row === r && b.kind !== "hq") {
+          doomedIds.add(b.id);
+        }
+      }
+    }
+    for (const b of this.buildings) {
+      if (!doomedIds.has(b.id)) continue;
+      this._boom(b.x, b.y, b.kind === "pad" ? 12 : 18, "blast");
+    }
+    this.buildings = this.buildings.filter((b) => !doomedIds.has(b.id));
+    for (const i of orphans) {
+      this.claim[i] = -1;
+      this.floorPad[i] = 0;
+    }
+    this._rebuildStruct();
+    if (orphans.length >= 2) this.shake = Math.max(this.shake, 0.28);
+    this.events.push({ type: "orphanCull", side, count: orphans.length });
+    return orphans.length;
+  }
+
+  /**
+   * Chess-like: HQ fallen → side out.
+   * @param {Side} side
+   * @param {Side | null} [from]
+   */
+  _eliminate(side, from = null) {
+    const f = this.factions[side];
+    if (!f || !f.alive) return;
+    f.alive = false;
+    f.produce = null;
+    this.units = this.units.filter((u) => u.side !== side);
+    this.buildings = this.buildings.filter((b) => b.side !== side);
+    for (let i = 0; i < this.claim.length; i++) {
+      if (this.claim[i] === side) {
+        this.claim[i] = -1;
+        this.floorPad[i] = 0;
+      }
+    }
+    this._rebuildStruct();
+    this.events.push({ type: "eliminate", side });
+    const killer = from != null ? this.factions[from]?.name : null;
+    this.message = killer
+      ? `${f.name} 指揮部陷落 · ${killer} 擊潰`
+      : `${f.name} 指揮部陷落 · 出局`;
+    this.pushLog(`${f.name} 指揮部陷落`);
+    if (side === this.you) this.camTrack = null;
+    this._checkEnd();
   }
 
   /**
@@ -1113,20 +3200,169 @@ export class SandFrontGame {
    * @param {number} y
    * @param {number} r
    */
-  _boom(x, y, r) {
-    this.booms.push({ x, y, t: 0.35, r });
-    for (let i = 0; i < 8; i++) {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} r
+   * @param {'blast'|'hq'} [kind]
+   */
+  _boom(x, y, r, kind = "blast") {
+    const maxT = kind === "hq" ? 0.7 : 0.48;
+    this.booms.push({ x, y, t: maxT, maxT, r, kind });
+    const n = kind === "hq" ? 22 : 14;
+    for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 40 + Math.random() * 80;
+      const sp = 50 + Math.random() * 140;
       this.particles.push({
         x,
         y,
-        life: 0.35 + Math.random() * 0.25,
-        color: Math.random() > 0.5 ? "#f4d35e" : "#e07a3d",
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        life: 0.35 + Math.random() * 0.35,
+        maxLife: 0.7,
+        color: Math.random() > 0.45 ? "#f4d35e" : "#e07a3d",
+        kind: Math.random() > 0.35 ? "ember" : "spark",
+        size: 2 + Math.random() * 3,
+        rot: a,
+        frame: 0,
+        smoke: "orange",
       });
-      const p = this.particles[this.particles.length - 1];
-      /** @type {any} */ (p).vx = Math.cos(a) * sp;
-      /** @type {any} */ (p).vy = Math.sin(a) * sp;
+    }
+    for (let i = 0; i < (kind === "hq" ? 10 : 6); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 10 + Math.random() * 40;
+      this.particles.push({
+        x: x + Math.cos(a) * 4,
+        y: y + Math.sin(a) * 4,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 12,
+        life: 0.55 + Math.random() * 0.45,
+        maxLife: 1,
+        color: "#ccc",
+        kind: "smoke",
+        size: 10 + Math.random() * 14,
+        rot: Math.random() * Math.PI,
+        frame: Math.floor(Math.random() * 3),
+        smoke: Math.random() > 0.5 ? "orange" : "white",
+      });
+    }
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      life: maxT,
+      maxLife: maxT,
+      color: "#fff",
+      kind: "ring",
+      size: r,
+      rot: 0,
+      frame: 0,
+      smoke: "yellow",
+    });
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} ang
+   * @param {string} color
+   */
+  _emitMuzzle(x, y, ang, color) {
+    for (let i = 0; i < 5; i++) {
+      const spread = (Math.random() - 0.5) * 0.5;
+      const a = ang + spread;
+      const sp = 40 + Math.random() * 90;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        life: 0.06 + Math.random() * 0.08,
+        maxLife: 0.14,
+        color: i < 2 ? "#fff6c8" : color,
+        kind: "muzzle",
+        size: 3 + Math.random() * 3,
+        rot: a,
+        frame: 0,
+        smoke: "yellow",
+      });
+    }
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} n
+   */
+  _emitDust(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 6,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: (Math.random() - 0.5) * 18,
+        vy: (Math.random() - 0.5) * 18 - 8,
+        life: 0.25 + Math.random() * 0.25,
+        maxLife: 0.5,
+        color: "rgba(180,140,90,0.7)",
+        kind: "dust",
+        size: 3 + Math.random() * 4,
+        rot: Math.random() * Math.PI,
+        frame: 0,
+        smoke: "white",
+      });
+    }
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {string} color
+   * @param {number} n
+   */
+  _emitSparks(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 30 + Math.random() * 100;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        life: 0.15 + Math.random() * 0.2,
+        maxLife: 0.35,
+        color,
+        kind: "spark",
+        size: 1.5 + Math.random() * 2,
+        rot: a,
+        frame: 0,
+        smoke: "yellow",
+      });
+    }
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {string} color
+   */
+  _spawnBuildBurst(x, y, color) {
+    for (let i = 0; i < 8; i++) {
+      const a = (Math.PI * 2 * i) / 8;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * 40,
+        vy: Math.sin(a) * 40,
+        life: 0.35,
+        maxLife: 0.35,
+        color,
+        kind: "spark",
+        size: 2,
+        rot: a,
+        frame: 0,
+        smoke: "white",
+      });
     }
   }
 
@@ -1134,34 +3370,59 @@ export class SandFrontGame {
   _tickFx(dt) {
     for (const b of this.booms) b.t -= dt;
     this.booms = this.booms.filter((b) => b.t > 0);
+
+    // Damage smoke from wounded buildings
+    for (const b of this.buildings) {
+      if (b.flash > 0) b.flash -= dt;
+      const ratio = b.hp / b.maxHp;
+      if (ratio < 0.45 && Math.random() < dt * (0.45 < ratio ? 2 : 5)) {
+        this.particles.push({
+          x: b.x + (Math.random() - 0.5) * 10,
+          y: b.y - 4,
+          vx: (Math.random() - 0.5) * 8,
+          vy: -18 - Math.random() * 20,
+          life: 0.6 + Math.random() * 0.4,
+          maxLife: 1,
+          color: "#999",
+          kind: "smoke",
+          size: 8 + Math.random() * 10,
+          rot: Math.random(),
+          frame: Math.floor(Math.random() * 3),
+          smoke: ratio < 0.25 ? "orange" : "white",
+        });
+      }
+    }
+
     for (const p of this.particles) {
-      const any = /** @type {any} */ (p);
-      if (any.vx != null) {
-        p.x += any.vx * dt;
-        p.y += any.vy * dt;
-        any.vx *= 0.92;
-        any.vy *= 0.92;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.kind === "smoke" || p.kind === "dust") {
+        p.vx *= 0.96;
+        p.vy *= 0.96;
+        p.vy -= 6 * dt;
+        p.size += 8 * dt;
+        p.frame += dt * 8;
+      } else if (p.kind === "ember") {
+        p.vx *= 0.9;
+        p.vy *= 0.9;
+        p.vy += 20 * dt;
+      } else {
+        p.vx *= 0.92;
+        p.vy *= 0.92;
       }
       p.life -= dt;
     }
-    this.particles = this.particles.filter((p) => p.life > 0);
-    for (const b of this.buildings) {
-      if (b.flash > 0) b.flash -= dt;
+    if (this.particles.length > 420) {
+      this.particles.splice(0, this.particles.length - 420);
     }
+    this.particles = this.particles.filter((p) => p.life > 0);
   }
 
   _checkEnd() {
+    // Safety: any alive faction without HQ is out
     for (const f of this.factions) {
       if (!f.alive) continue;
-      const left = this.buildings.some((b) => b.side === f.id);
-      if (!left && f.spice < CHEAPEST) {
-        f.alive = false;
-        this.units = this.units.filter((u) => u.side !== f.id);
-        this.events.push({ type: "eliminate", side: f.id });
-        this.message = `${f.name} 出局`;
-      } else if (!left && f.spice >= CHEAPEST && f.id === this.you) {
-        this.message = `設施盡毀！速在己方區重建（香料 ${Math.floor(f.spice)}）`;
-      }
+      if (!this.hasHq(f.id)) this._eliminate(f.id, null);
     }
 
     const alive = this.factions.filter((f) => f.alive);
@@ -1170,17 +3431,41 @@ export class SandFrontGame {
       if (winner && winner.id === this.you) {
         this.status = "won";
         this.message = `戰線勝利（${this.playerCount} 方）· 分數 ${this.score}`;
+        this.pushLog("勝利");
         this.events.push({ type: "win" });
       } else {
         this.status = "lost";
         const name = winner?.name ?? "無人";
         this.message = `戰線失守 · ${name} 勝出 · 分數 ${this.score}`;
+        this.pushLog("戰敗");
         this.events.push({ type: "lose" });
       }
     }
   }
 
   cheapestCost() {
-    return CHEAPEST;
+    return BUILDINGS.extractor.cost;
   }
+}
+
+/**
+ * @param {AiPersonality} p
+ */
+function personalityShort(p) {
+  if (p === "turtle") return "守";
+  if (p === "rusher") return "襲";
+  return "衡";
+}
+
+/**
+ * @param {number} from
+ * @param {number} to
+ * @param {number} maxStep
+ */
+function turnToward(from, to, maxStep) {
+  let d = to - from;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  if (Math.abs(d) <= maxStep) return to;
+  return from + Math.sign(d) * maxStep;
 }
