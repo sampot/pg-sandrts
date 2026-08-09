@@ -843,6 +843,38 @@ function drawBarracks(ctx, accent, accent2, flash, t) {
  * @param {import('./game.js').Unit} u
  * @param {import('./game.js').SandFrontGame} [game]
  */
+/**
+ * High-contrast tread links on hull side rails (Kenney tracks.png is too fine at our scale).
+ * `phase` is in screen pixels along the rail.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} s
+ * @param {number} hullW
+ * @param {number} hullH
+ * @param {number} phase
+ */
+function drawRollingTracks(ctx, s, hullW, hullH, phase) {
+  const hw = (hullW * s) / 2;
+  const hh = (hullH * s) / 2;
+  const strip = Math.max(2.6, hw * 0.38);
+  const link = 3.1;
+  const ph = ((phase % link) + link) % link;
+
+  for (const x0 of [-hw + 0.15, hw - strip - 0.15]) {
+    ctx.fillStyle = "#1c1814";
+    ctx.fillRect(x0, -hh + 0.4, strip, hh * 2 - 0.8);
+    for (let y = -hh - link + ph; y < hh + link; y += link) {
+      // Light pad + dark gap = readable crawl at ~20px tank size
+      ctx.fillStyle = "rgba(210, 195, 155, 0.7)";
+      ctx.fillRect(x0 + 0.4, y, strip - 0.8, link * 0.52);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.fillRect(x0 + 0.4, y + link * 0.52, strip - 0.8, link * 0.28);
+    }
+    // Outer edge highlight so rails read against sand
+    ctx.fillStyle = "rgba(255, 240, 200, 0.18)";
+    ctx.fillRect(x0 < 0 ? x0 : x0 + strip - 0.6, -hh + 0.4, 0.6, hh * 2 - 0.8);
+  }
+}
+
 export function drawUnit(ctx, u, game) {
   if (u.domain === "air") {
     drawFlyer(ctx, u, game);
@@ -868,6 +900,11 @@ export function drawUnit(ctx, u, game) {
     const scout = u.intent === "scout";
     const s = scout ? 0.24 : 0.28;
     ctx.drawImage(hull, (-hull.width * s) / 2, (-hull.height * s) / 2, hull.width * s, hull.height * s);
+    // Rolling tread pads over solid side rails
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = (u.flash > 0 ? 0.85 : 1) * prevAlpha;
+    drawRollingTracks(ctx, s, hull.width, hull.height, u.trackOff || 0);
+    ctx.globalAlpha = prevAlpha;
     ctx.restore();
     if (barrel) {
       ctx.save();

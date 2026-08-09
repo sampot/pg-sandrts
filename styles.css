@@ -183,8 +183,6 @@ main {
 .hud-panel {
   position: absolute;
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -46%);
   width: min(92%, 17rem);
   padding: 0.85rem 0.9rem;
   border-radius: 0.85rem;
@@ -204,7 +202,32 @@ main {
 .hud-panel.is-hidden {
   opacity: 0;
   pointer-events: none;
-  transform: translate(-50%, -40%) scale(0.96);
+}
+
+/* Result: mid-upper — clear of new-game setup modal */
+.hud-result {
+  top: 22%;
+  transform: translate(-50%, 0);
+}
+
+.hud-result.is-hidden {
+  transform: translate(-50%, -10%) scale(0.96);
+}
+
+/* New-game setup: mid-lower */
+.hud-ready {
+  top: 62%;
+  transform: translate(-50%, -50%);
+}
+
+.hud-ready.is-hidden {
+  transform: translate(-50%, -42%) scale(0.96);
+}
+
+@media (min-width: 480px) {
+  .hud-result {
+    top: 24%;
+  }
 }
 
 .hud-result-title {

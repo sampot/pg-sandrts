@@ -18,6 +18,29 @@ export const COLS = 56;
 export const ROWS = 56;
 export const WORLD_W = COLS * CELL;
 export const WORLD_H = ROWS * CELL;
+/** Collision radii — match drawn hull (~cell-sized, slightly under one tile) */
+export const TANK_R = 11;
+export const SCOUT_R = 9;
+/** Extra gap so hulls don't kiss／z-fight */
+export const UNIT_GAP = 2.5;
+/** Orthogonal neighbors (spawn／sortie helpers) */
+const ORTHO = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+/** 8-connected neighbors for ground pathfinding／movement */
+const NEIGH8 = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
 /** @deprecated use game.viewMapH */
 export const VIEW_MAP_H = H - HUD_H;
 /** Territory footprint (cells) */
@@ -49,9 +72,12 @@ export const ZONE = 8;
  *   targetId: number | null, targetKind: 'unit'|'building'|null,
  *   intent: RaidIntent, vision: number, domain: UnitDomain,
  *   facing: number, aim: number, muzzle: number, dustT: number, bob: number,
+ *   trackOff: number,
  *   path: PathCell[] | null, pathI: number, pathGc: number, pathGr: number,
  *   pathAge: number, stuckT: number, prevX: number, prevY: number,
  *   huntX: number, huntY: number, huntT: number,
+ *   escapeCol: number, escapeRow: number, escapeT: number,
+ *   graceT: number,
  * }} Unit
  * @typedef {{ col: number, row: number, kind: ObstacleKind, variant: number }} Obstacle
  * @typedef {{
@@ -607,23 +633,72 @@ export class SandFrontGame {
   }
 
   /**
+   * Circle vs solid cells (terrain＋facilities). Uses real rect distance — not 4-point samples.
    * @param {number} wx
    * @param {number} wy
    * @param {number} [radius]
    */
-  worldBlocked(wx, wy, radius = 6) {
-    const samples = [
-      [0, 0],
-      [radius, 0],
-      [-radius, 0],
-      [0, radius],
-      [0, -radius],
-    ];
-    for (const [dx, dy] of samples) {
-      const cell = worldToCell(wx + dx, wy + dy);
-      if (!cell || this.isGroundBlocked(cell.col, cell.row)) return true;
+  worldBlocked(wx, wy, radius = TANK_R) {
+    const r = Math.max(0.5, radius);
+    const c0 = Math.floor((wx - r) / CELL);
+    const c1 = Math.floor((wx + r) / CELL);
+    const r0 = Math.floor((wy - r) / CELL);
+    const r1 = Math.floor((wy + r) / CELL);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        if (!this.isGroundBlocked(col, row)) continue;
+        const cx = Math.max(col * CELL, Math.min(wx, (col + 1) * CELL));
+        const cy = Math.max(row * CELL, Math.min(wy, (row + 1) * CELL));
+        if (Math.hypot(wx - cx, wy - cy) < r) return true;
+      }
     }
     return false;
+  }
+
+  /**
+   * Push a ground unit out of overlapping solid cells.
+   * @param {Unit} u
+   */
+  _pushOutOfSolids(u) {
+    const r = u.r;
+    for (let pass = 0; pass < 4; pass++) {
+      if (!this.worldBlocked(u.x, u.y, r)) return;
+      let px = 0;
+      let py = 0;
+      let hits = 0;
+      const c0 = Math.floor((u.x - r) / CELL);
+      const c1 = Math.floor((u.x + r) / CELL);
+      const r0 = Math.floor((u.y - r) / CELL);
+      const r1 = Math.floor((u.y + r) / CELL);
+      for (let row = r0; row <= r1; row++) {
+        for (let col = c0; col <= c1; col++) {
+          if (!this.isGroundBlocked(col, row)) continue;
+          const qx = Math.max(col * CELL, Math.min(u.x, (col + 1) * CELL));
+          const qy = Math.max(row * CELL, Math.min(u.y, (row + 1) * CELL));
+          let dx = u.x - qx;
+          let dy = u.y - qy;
+          let d = Math.hypot(dx, dy);
+          if (d >= r) continue;
+          if (d < 0.05) {
+            // Center inside the solid — shove toward nearest free side
+            const toC = (col + 0.5) * CELL - u.x;
+            const toR = (row + 0.5) * CELL - u.y;
+            dx = Math.abs(toC) > Math.abs(toR) ? -Math.sign(toC) || 1 : 0;
+            dy = Math.abs(toC) > Math.abs(toR) ? 0 : -Math.sign(toR) || 1;
+            d = 0.05;
+          }
+          const push = r - d + 0.35;
+          px += (dx / d) * push;
+          py += (dy / d) * push;
+          hits++;
+        }
+      }
+      if (!hits) return;
+      u.x += px / hits;
+      u.y += py / hits;
+      u.x = Math.max(r + 2, Math.min(WORLD_W - r - 2, u.x));
+      u.y = Math.max(r + 2, Math.min(WORLD_H - r - 2, u.y));
+    }
   }
 
   /**
@@ -731,20 +806,42 @@ export class SandFrontGame {
   }
 
   /**
-   * Grid A* (8-connected). Static solids are hard blockers; other tanks add cost
-   * (and optional hard avoid). Returns cell path including start.
+   * Reconstruct path from came[].
+   * @param {Int32Array} came
+   * @param {number} end
+   * @returns {PathCell[]}
+   */
+  _rebuildPath(came, end) {
+    /** @type {PathCell[]} */
+    const path = [];
+    let c = end;
+    while (c >= 0) {
+      path.push({ col: c % COLS, row: (c / COLS) | 0 });
+      c = came[c];
+    }
+    path.reverse();
+    return path;
+  }
+
+  /**
+   * 8-connected grid A* (orthogonal＋diagonal, no corner-cut through solids／tanks).
+   * hard: solids＋other tanks blocked. approachIfBlocked: closest reachable if goal sealed.
    * @param {number} sc
    * @param {number} sr
    * @param {number} gc
    * @param {number} gr
    * @param {Unit | null} [self]
    * @param {'soft'|'hard'|'ignore'} [unitMode]
+   * @param {boolean} [approachIfBlocked]
    * @returns {PathCell[] | null}
    */
-  _findPath(sc, sr, gc, gr, self = null, unitMode = "soft") {
+  _findPath(sc, sr, gc, gr, self = null, unitMode = "hard", approachIfBlocked = false) {
     const selfId = self?.id ?? -1;
-    const start = this._nearestWalkable(sc, sr, 14, selfId, unitMode !== "ignore");
-    const goal = this._nearestWalkable(gc, gr, 14, selfId, false);
+    const clearUnits = unitMode === "hard";
+    const start = this._nearestWalkable(sc, sr, 14, selfId, clearUnits);
+    const goal =
+      this._nearestWalkable(gc, gr, 14, selfId, clearUnits) ||
+      this._nearestWalkable(gc, gr, 14, selfId, false);
     if (!start || !goal) return null;
     sc = start.col;
     sr = start.row;
@@ -759,24 +856,21 @@ export class SandFrontGame {
     const closed = new Uint8Array(n);
     const si = sr * COLS + sc;
     const gi = gr * COLS + gc;
+    /** Octile distance — admissible for 8-connected uniform costs */
+    const octile = (c, r) => {
+      const dx = Math.abs(gc - c);
+      const dy = Math.abs(gr - r);
+      return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
+    };
     gScore[si] = 0;
-    fScore[si] = Math.hypot(gc - sc, gr - sr);
+    fScore[si] = octile(sc, sr);
 
     /** @type {number[]} */
     const heap = [si];
-    const neigh = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-      [1, 1],
-      [1, -1],
-      [-1, 1],
-      [-1, -1],
-    ];
-
     let expansions = 0;
-    const maxExp = 2800;
+    const maxExp = n;
+    let bestApproach = si;
+    let bestApproachH = octile(sc, sr);
 
     while (heap.length && expansions < maxExp) {
       let best = 0;
@@ -789,59 +883,67 @@ export class SandFrontGame {
       if (closed[cur]) continue;
       closed[cur] = 1;
       expansions++;
-      if (cur === gi) {
-        /** @type {PathCell[]} */
-        const path = [];
-        let c = cur;
-        while (c >= 0) {
-          path.push({ col: c % COLS, row: (c / COLS) | 0 });
-          c = came[c];
-        }
-        path.reverse();
-        return path;
-      }
 
       const cx = cur % COLS;
       const cy = (cur / COLS) | 0;
-      for (const [dc, dr] of neigh) {
+      const curH = octile(cx, cy);
+      if (curH < bestApproachH) {
+        bestApproachH = curH;
+        bestApproach = cur;
+      }
+      if (cur === gi) return this._rebuildPath(came, cur);
+
+      for (const [dc, dr] of NEIGH8) {
         const nx = cx + dc;
         const ny = cy + dr;
         if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
         const ni = ny * COLS + nx;
         if (this.isGroundBlocked(nx, ny) || closed[ni]) continue;
+        // No corner-cutting through solids
         if (dc !== 0 && dr !== 0) {
           if (this.isGroundBlocked(nx, cy) || this.isGroundBlocked(cx, ny)) continue;
         }
         const atGoal = nx === gc && ny === gr;
         const tankHere = !atGoal && this._cellHasOtherTank(nx, ny, selfId);
         if (tankHere && unitMode === "hard") continue;
-        if (tankHere && unitMode !== "ignore") {
-          // Also block corner-cut through occupied cardinals
-          if (dc !== 0 && dr !== 0) {
-            if (
-              this._cellHasOtherTank(nx, cy, selfId) ||
-              this._cellHasOtherTank(cx, ny, selfId)
-            ) {
-              continue;
-            }
+        if (tankHere && unitMode === "soft") {
+          /* costly step below */
+        } else if (tankHere && unitMode !== "ignore") {
+          continue;
+        }
+        if (tankHere && unitMode !== "ignore" && dc !== 0 && dr !== 0) {
+          if (
+            this._cellHasOtherTank(nx, cy, selfId) ||
+            this._cellHasOtherTank(cx, ny, selfId)
+          ) {
+            continue;
           }
         }
-        let step = dc !== 0 && dr !== 0 ? 1.41421356 : 1;
+        let step = dc !== 0 && dr !== 0 ? Math.SQRT2 : 1;
         if (tankHere && unitMode === "soft") step += 16;
         const ng = gScore[cur] + step;
         if (ng >= gScore[ni]) continue;
         came[ni] = cur;
         gScore[ni] = ng;
-        const h = Math.hypot(gc - nx, gr - ny);
-        fScore[ni] = ng + h;
+        fScore[ni] = ng + octile(nx, ny);
         heap.push(ni);
       }
+    }
+
+    if (
+      approachIfBlocked &&
+      unitMode === "hard" &&
+      bestApproach !== si &&
+      bestApproachH < octile(sc, sr) - 0.01
+    ) {
+      return this._rebuildPath(came, bestApproach);
     }
     return null;
   }
 
   /**
-   * Path around static＋dynamic blockers; fall back if packed.
+   * Executable 8-dir path. Prefer hard (no tanks); fall back to solids-only so
+   * sortie traffic can plan past allies and wait on the cell when executing.
    * @param {number} sc
    * @param {number} sr
    * @param {number} gc
@@ -850,44 +952,262 @@ export class SandFrontGame {
    * @returns {PathCell[] | null}
    */
   _findPathForUnit(sc, sr, gc, gr, self) {
+    const nearBase = this._nearOwnHq(self);
+    if (self.graceT > 0 || nearBase) {
+      return (
+        this._findPath(sc, sr, gc, gr, self, "ignore", true) ||
+        this._findPath(sc, sr, gc, gr, self, "hard", true)
+      );
+    }
     return (
-      this._findPath(sc, sr, gc, gr, self, "hard") ||
-      this._findPath(sc, sr, gc, gr, self, "soft") ||
-      this._findPath(sc, sr, gc, gr, self, "ignore")
+      this._findPath(sc, sr, gc, gr, self, "hard", true) ||
+      this._findPath(sc, sr, gc, gr, self, "ignore", true)
     );
+  }
+
+  /**
+   * @param {Unit} u
+   */
+  _nearOwnHq(u) {
+    const hq = this.buildings.find((b) => b.side === u.side && b.kind === "hq");
+    if (!hq) return false;
+    const cell = worldToCell(u.x, u.y);
+    if (!cell) return false;
+    return Math.abs(cell.col - hq.col) + Math.abs(cell.row - hq.row) <= 3;
+  }
+
+  /**
+   * Greedy 8-dir step that improves distance to goal.
+   * @param {Unit} u
+   * @param {number} goalCol
+   * @param {number} goalRow
+   * @returns {PathCell | null}
+   */
+  _greedyOrthoStep(u, goalCol, goalRow) {
+    const here = worldToCell(u.x, u.y);
+    if (!here) return null;
+    const hq = this.buildings.find((b) => b.side === u.side && b.kind === "hq");
+    const before = Math.hypot(goalCol - here.col, goalRow - here.row);
+    let best = null;
+    let bestScore = -Infinity;
+    for (const [dc, dr] of NEIGH8) {
+      const c = here.col + dc;
+      const r = here.row + dr;
+      if (c < 0 || r < 0 || c >= COLS || r >= ROWS) continue;
+      if (this.isGroundBlocked(c, r)) continue;
+      if (dc !== 0 && dr !== 0) {
+        if (this.isGroundBlocked(c, here.row) || this.isGroundBlocked(here.col, r)) continue;
+      }
+      if (this._cellHasOtherTank(c, r, u.id)) continue;
+      const { x, y } = cellCenter(c, r);
+      if (this.worldBlocked(x, y, u.r)) continue;
+      const after = Math.hypot(goalCol - c, goalRow - r);
+      let score = before - after;
+      if (hq) {
+        const away =
+          Math.abs(c - hq.col) +
+          Math.abs(r - hq.row) -
+          (Math.abs(here.col - hq.col) + Math.abs(here.row - hq.row));
+        if (u.graceT > 0 || this._nearOwnHq(u)) score += away * 1.25;
+      }
+      if (u.graceT > 0) score += 0.15;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { col: c, row: r };
+      }
+    }
+    if (!best) return null;
+    if (bestScore < 0 && u.graceT <= 0 && !this._nearOwnHq(u)) return null;
+    if (bestScore < -0.5 && u.graceT <= 0) return null;
+    return best;
+  }
+
+  /**
+   * Cells that can reach the goal on a hard 8-connected route.
+   * @param {number} gc
+   * @param {number} gr
+   * @param {Unit} self
+   * @returns {Uint8Array | null}
+   */
+  _hardGoalReachMask(gc, gr, self) {
+    const selfId = self.id;
+    const goal =
+      this._nearestWalkable(gc, gr, 14, selfId, true) ||
+      this._nearestWalkable(gc, gr, 14, selfId, false);
+    if (!goal) return null;
+    const mask = new Uint8Array(COLS * ROWS);
+    /** @type {number[]} */
+    const q = [goal.row * COLS + goal.col];
+    mask[q[0]] = 1;
+    for (let qi = 0; qi < q.length && qi < 3200; qi++) {
+      const cur = q[qi];
+      const cx = cur % COLS;
+      const cy = (cur / COLS) | 0;
+      for (const [dc, dr] of NEIGH8) {
+        const nx = cx + dc;
+        const ny = cy + dr;
+        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+        const ni = ny * COLS + nx;
+        if (mask[ni] || this.isGroundBlocked(nx, ny)) continue;
+        if (dc !== 0 && dr !== 0) {
+          if (this.isGroundBlocked(nx, cy) || this.isGroundBlocked(cx, ny)) continue;
+        }
+        if (this._cellHasOtherTank(nx, ny, selfId)) continue;
+        if (dc !== 0 && dr !== 0) {
+          if (
+            this._cellHasOtherTank(nx, cy, selfId) ||
+            this._cellHasOtherTank(cx, ny, selfId)
+          ) {
+            continue;
+          }
+        }
+        mask[ni] = 1;
+        q.push(ni);
+      }
+    }
+    return mask;
+  }
+
+  /**
+   * Detour cell (8-connected BFS), preferring pads that still reach the goal.
+   * @param {Unit} u
+   * @param {number} goalX
+   * @param {number} goalY
+   * @returns {PathCell | null}
+   */
+  _pickEscapeCell(u, goalX, goalY) {
+    const cell = worldToCell(u.x, u.y);
+    if (!cell) return null;
+    const goalCell = worldToCell(goalX, goalY);
+    const reach =
+      goalCell && u.graceT <= 0
+        ? this._hardGoalReachMask(goalCell.col, goalCell.row, u)
+        : null;
+    const gdx = goalX - u.x;
+    const gdy = goalY - u.y;
+    const gl = Math.hypot(gdx, gdy) || 1;
+    const fx = gdx / gl;
+    const fy = gdy / gl;
+    const sideSign = u.id % 2 === 0 ? 1 : -1;
+
+    /** @type {{ col: number, row: number, dist: number }[]} */
+    const q = [{ col: cell.col, row: cell.row, dist: 0 }];
+    const seen = new Uint8Array(COLS * ROWS);
+    seen[cell.row * COLS + cell.col] = 1;
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (let qi = 0; qi < q.length; qi++) {
+      const cur = q[qi];
+      if (cur.dist > 0) {
+        const { x, y } = cellCenter(cur.col, cur.row);
+        if (
+          !this.isGroundBlocked(cur.col, cur.row) &&
+          !this._cellHasOtherTank(cur.col, cur.row, u.id) &&
+          !this.worldBlocked(x, y, u.r) &&
+          this._groundUnitClear(x, y, u, UNIT_GAP)
+        ) {
+          const dx = x - u.x;
+          const dy = y - u.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const toward = (dx / d) * fx + (dy / d) * fy;
+          const lat = (-fy) * (dx / d) + fx * (dy / d);
+          let score = toward * 1.1 + (lat * sideSign > 0 ? 0.4 : 0) - cur.dist * 0.2;
+          if (reach && reach[cur.row * COLS + cur.col]) score += 3.2;
+          if (toward < -0.2 && cur.dist <= 1) score -= 1.5;
+          if (score > bestScore) {
+            bestScore = score;
+            best = { col: cur.col, row: cur.row };
+          }
+        }
+      }
+      if (cur.dist >= 5) continue;
+      for (const [dc, dr] of NEIGH8) {
+        const nc = cur.col + dc;
+        const nr = cur.row + dr;
+        if (nc < 0 || nr < 0 || nc >= COLS || nr >= ROWS) continue;
+        const ni = nr * COLS + nc;
+        if (seen[ni] || this.isGroundBlocked(nc, nr)) continue;
+        if (dc !== 0 && dr !== 0) {
+          if (this.isGroundBlocked(nc, cur.row) || this.isGroundBlocked(cur.col, nr)) continue;
+        }
+        seen[ni] = 1;
+        q.push({ col: nc, row: nr, dist: cur.dist + 1 });
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Begin a short detour; approach goal is paused until escape clears.
+   * @param {Unit} u
+   * @param {number} goalX
+   * @param {number} goalY
+   * @returns {boolean}
+   */
+  _beginEscape(u, goalX, goalY) {
+    const esc = this._pickEscapeCell(u, goalX, goalY);
+    if (!esc) return false;
+    u.escapeCol = esc.col;
+    u.escapeRow = esc.row;
+    u.escapeT = 1.35 + (u.id % 5) * 0.08;
+    u.path = null;
+    u.pathI = 0;
+    u.stuckT = 0;
+    return true;
   }
 
   /**
    * Nudge a ground unit out of a blocked cell / stuck pocket.
    * @param {Unit} u
+   * @param {number} [goalX]
+   * @param {number} [goalY]
    */
-  _unstickUnit(u) {
-    const cell = worldToCell(u.x, u.y);
+  _unstickUnit(u, goalX = u.huntX, goalY = u.huntY) {
     const open =
-      this._nearestWalkable(cell?.col ?? 0, cell?.row ?? 0, 12, u.id, true) ||
-      this._nearestWalkable(cell?.col ?? 0, cell?.row ?? 0, 12, u.id, false);
+      this._pickEscapeCell(u, goalX, goalY) ||
+      this._nearestWalkable(
+        worldToCell(u.x, u.y)?.col ?? 0,
+        worldToCell(u.x, u.y)?.row ?? 0,
+        12,
+        u.id,
+        true
+      ) ||
+      this._nearestWalkable(
+        worldToCell(u.x, u.y)?.col ?? 0,
+        worldToCell(u.x, u.y)?.row ?? 0,
+        12,
+        u.id,
+        false
+      );
     if (!open) return;
     const { x, y } = cellCenter(open.col, open.row);
     const dx = x - u.x;
     const dy = y - u.y;
     const d = Math.hypot(dx, dy) || 1;
     if (
-      this.worldBlocked(u.x, u.y, 4) ||
-      !this._groundUnitClear(u.x, u.y, u, 0.2) ||
+      this.worldBlocked(u.x, u.y, u.r) ||
+      !this._groundUnitClear(u.x, u.y, u, UNIT_GAP * 0.5) ||
       d < CELL * 0.35
     ) {
       u.x = x;
       u.y = y;
     } else {
-      u.x += (dx / d) * Math.min(d, CELL * 0.75);
-      u.y += (dy / d) * Math.min(d, CELL * 0.75);
+      u.x += (dx / d) * Math.min(d, CELL * 0.85);
+      u.y += (dy / d) * Math.min(d, CELL * 0.85);
     }
     u.path = null;
     u.pathI = 0;
+    // Don't start detours while leaving the spawn pad
+    if (u.graceT <= 0 && u.escapeT <= 0) {
+      u.escapeCol = open.col;
+      u.escapeRow = open.row;
+      u.escapeT = 0.9;
+    }
   }
 
   /**
-   * Try several slide directions when forward step is blocked.
+   * Local slide when a grid step is blocked (8-dir, prefer travel／side／back).
    * @param {Unit} u
    * @param {number} nx
    * @param {number} ny
@@ -895,15 +1215,16 @@ export class SandFrontGame {
    * @returns {{ x: number, y: number, nx: number, ny: number, ok: boolean }}
    */
   _groundSlideMove(u, nx, ny, step) {
+    const side = u.id % 2 === 0 ? 1 : -1;
     /** @type {[number, number][]} */
     const dirs = [
       [nx, ny],
       [nx, 0],
       [0, ny],
-      [nx * 0.7 - ny * 0.7, ny * 0.7 + nx * 0.7],
-      [nx * 0.7 + ny * 0.7, ny * 0.7 - nx * 0.7],
-      [-ny, nx],
-      [ny, -nx],
+      [-ny * side, nx * side],
+      [ny * side, -nx * side],
+      [nx * 0.7 - ny * side * 0.7, ny * 0.7 + nx * side * 0.7],
+      [nx * 0.7 + ny * side * 0.7, ny * 0.7 - nx * side * 0.7],
       [-nx, -ny],
       [1, 0],
       [-1, 0],
@@ -921,8 +1242,8 @@ export class SandFrontGame {
       const sy = dy / len;
       const px = u.x + sx * step;
       const py = u.y + sy * step;
-      if (this.worldBlocked(px, py, 5)) continue;
-      if (!this._groundUnitClear(px, py, u, 0.35)) continue;
+      if (this.worldBlocked(px, py, u.r)) continue;
+      if (!this._groundUnitClear(px, py, u, UNIT_GAP)) continue;
       return { x: px, y: py, nx: sx, ny: sy, ok: true };
     }
     return { x: u.x, y: u.y, nx, ny, ok: false };
@@ -1600,7 +1921,8 @@ export class SandFrontGame {
   }
 
   /**
-   * Empty cell orthogonally adjacent to HQ (own floor, not solid-blocked).
+   * Empty own-floor cell in the 8-neighborhood of HQ (sortie pad).
+   * Prefers bias direction when several pads are free.
    * @param {Side} side
    * @param {boolean} [ignoreUnits] air may appear even if a tank occupies the pad
    * @returns {PathCell | null}
@@ -1611,23 +1933,54 @@ export class SandFrontGame {
     const bias = this._raidBias(side);
     /** @type {{ col: number, row: number, score: number }[]} */
     const open = [];
-    for (const [dc, dr] of [
-      [0, -1],
-      [1, 0],
-      [0, 1],
-      [-1, 0],
-    ]) {
-      const c = hq.col + dc;
-      const r = hq.row + dr;
-      if (this.ownerAt(c, r) !== side) continue;
-      if (this.isGroundBlocked(c, r)) continue;
-      const { x, y } = cellCenter(c, r);
-      if (!ignoreUnits && !this._groundUnitClear(x, y, null, 1, 6)) continue;
-      open.push({ col: c, row: r, score: dc * bias.x + dr * bias.y });
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dc === 0 && dr === 0) continue;
+        const c = hq.col + dc;
+        const r = hq.row + dr;
+        if (this.ownerAt(c, r) !== side) continue;
+        if (this.isGroundBlocked(c, r)) continue;
+        const { x, y } = cellCenter(c, r);
+        if (!ignoreUnits && !this._groundUnitClear(x, y, null, UNIT_GAP, TANK_R)) continue;
+        if (!ignoreUnits && this._cellHasOtherTank(c, r, -1)) continue;
+        const align = dc * bias.x + dr * bias.y;
+        open.push({ col: c, row: r, score: align * 3 + Math.random() * 0.1 });
+      }
     }
     if (!open.length) return null;
     open.sort((a, b) => b.score - a.score);
     return { col: open[0].col, row: open[0].row };
+  }
+
+  /**
+   * First free cell a few steps along raid bias — sortie staging point.
+   * @param {Side} side
+   * @param {number} sc
+   * @param {number} sr
+   * @returns {PathCell | null}
+   */
+  _pickSortieExit(side, sc, sr) {
+    const bias = this._raidBias(side);
+    const hq = this.buildings.find((b) => b.side === side && b.kind === "hq");
+    /** @type {{ col: number, row: number, score: number }[]} */
+    const cand = [];
+    for (let dist = 2; dist <= 5; dist++) {
+      for (const [dc, dr] of ORTHO) {
+        const c = sc + dc * dist;
+        const r = sr + dr * dist;
+        if (c < 1 || r < 1 || c >= COLS - 1 || r >= ROWS - 1) continue;
+        if (this.isGroundBlocked(c, r)) continue;
+        if (this._cellHasOtherTank(c, r, -1)) continue;
+        const { x, y } = cellCenter(c, r);
+        if (this.worldBlocked(x, y, TANK_R)) continue;
+        let score = dc * bias.x + dr * bias.y;
+        if (hq) score += (Math.abs(c - hq.col) + Math.abs(r - hq.row)) * 0.15;
+        cand.push({ col: c, row: r, score });
+      }
+    }
+    if (!cand.length) return null;
+    cand.sort((a, b) => b.score - a.score);
+    return { col: cand[0].col, row: cand[0].row };
   }
 
   /**
@@ -1685,7 +2038,7 @@ export class SandFrontGame {
     const cell = this._hqSpawnCell(side, intent === "air");
     if (!cell) {
       if (side === this.you && !fromAi && !this.hosted) {
-        this.message = "指揮部旁沒有空地可出擊——清出上下左右一格或移開車輛";
+        this.message = "指揮部旁沒有空地可出擊——清出周圍八格或移開車輛";
       }
       return false;
     }
@@ -1881,7 +2234,7 @@ export class SandFrontGame {
       dmg: air ? 7 : scout ? 4 : intent === "intercept" ? 9 : 8,
       range: air ? 56 : scout ? 44 : 52,
       cool: 0.2 + Math.random() * 0.3,
-      r: air ? 8 : scout ? 5 : 6,
+      r: air ? 8 : scout ? SCOUT_R : TANK_R,
       flash: 0,
       targetId: null,
       targetKind: null,
@@ -1893,6 +2246,7 @@ export class SandFrontGame {
       muzzle: 0,
       dustT: 0,
       bob: Math.random() * Math.PI * 2,
+      trackOff: Math.random() * 40,
       path: null,
       pathI: 0,
       pathGc: -1,
@@ -1904,6 +2258,11 @@ export class SandFrontGame {
       huntX: sx + bias.x * 200,
       huntY: sy + bias.y * 200,
       huntT: 5 + Math.random() * 3,
+      escapeCol: -1,
+      escapeRow: -1,
+      escapeT: 0,
+      // Leave HQ pad before stuck／escape logic can yank the tank backward into solids
+      graceT: air ? 0 : 1.35,
     };
     this.units.push(u);
     if (!air) this._emitDust(sx, sy, 4);
@@ -1964,24 +2323,23 @@ export class SandFrontGame {
       const order = f.produce;
       f.produce = null;
       const air = order.intent === "air";
-      let cell = this._hqSpawnCell(f.id, air);
-      if (!cell) {
-        // Reserved pad blocked — try original cell then any HQ neighbor
-        if (
-          this.ownerAt(order.col, order.row) === f.id &&
-          !this.isGroundBlocked(order.col, order.row) &&
-          (air ||
-            this._groundUnitClear(
-              cellCenter(order.col, order.row).x,
-              cellCenter(order.col, order.row).y,
-              null,
-              1,
-              6,
-            ))
-        ) {
-          cell = { col: order.col, row: order.row };
-        }
+      // Spawn on the reserved pad (same cell as the progress ring), not a fresh pick
+      let cell = null;
+      if (
+        this.ownerAt(order.col, order.row) === f.id &&
+        !this.isGroundBlocked(order.col, order.row) &&
+        (air ||
+          this._groundUnitClear(
+            cellCenter(order.col, order.row).x,
+            cellCenter(order.col, order.row).y,
+            null,
+            UNIT_GAP,
+            TANK_R,
+          ))
+      ) {
+        cell = { col: order.col, row: order.row };
       }
+      if (!cell) cell = this._hqSpawnCell(f.id, air);
       if (!cell) {
         // Refund half if nowhere to exit
         f.spice += Math.floor(this.raidCost(f.id, order.intent) * 0.5);
@@ -2627,7 +2985,7 @@ export class SandFrontGame {
    * @param {number} [pad]
    * @param {number} [selfR]
    */
-  _groundUnitClear(wx, wy, self, pad = 0.5, selfR = 6) {
+  _groundUnitClear(wx, wy, self, pad = UNIT_GAP, selfR = TANK_R) {
     const r0 = self?.r ?? selfR;
     for (const o of this.units) {
       if (o === self || o.hp <= 0 || o.domain === "air") continue;
@@ -2637,10 +2995,35 @@ export class SandFrontGame {
     return true;
   }
 
-  /** Push overlapping ground units apart after movement. */
+  /**
+   * Grid-step clearance: cell reservation is authority. Ignore mild clips with
+   * diagonal neighbors while traveling between orthogonal cell centers.
+   * @param {number} wx
+   * @param {number} wy
+   * @param {Unit} self
+   * @param {number} destCol
+   * @param {number} destRow
+   */
+  _groundUnitClearGridStep(wx, wy, self, destCol, destRow) {
+    const here = worldToCell(self.x, self.y);
+    for (const o of this.units) {
+      if (o === self || o.hp <= 0 || o.domain === "air") continue;
+      const d = Math.hypot(o.x - wx, o.y - wy);
+      const soft = self.r + o.r + UNIT_GAP;
+      if (d >= soft) continue;
+      const oc = worldToCell(o.x, o.y);
+      if (oc && oc.col === destCol && oc.row === destRow) return false;
+      if (here && oc && oc.col === here.col && oc.row === here.row) return false;
+      // True pile-up only
+      if (d < self.r + o.r - 1.5) return false;
+    }
+    return true;
+  }
+
+  /** Push overlapping ground units apart after movement; then clear solids. */
   _resolveGroundOverlaps() {
     const ground = this.units.filter((u) => u.domain !== "air" && u.hp > 0);
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       for (let i = 0; i < ground.length; i++) {
         for (let j = i + 1; j < ground.length; j++) {
           const a = ground[i];
@@ -2648,7 +3031,7 @@ export class SandFrontGame {
           let dx = b.x - a.x;
           let dy = b.y - a.y;
           let d = Math.hypot(dx, dy);
-          const minD = a.r + b.r + 1.5;
+          const minD = a.r + b.r + UNIT_GAP;
           if (d >= minD) continue;
           if (d < 0.05) {
             const ang = (a.id * 1.7 + b.id) % (Math.PI * 2);
@@ -2656,7 +3039,7 @@ export class SandFrontGame {
             dy = Math.sin(ang);
             d = 0.05;
           }
-          const push = (minD - d) * 0.52;
+          const push = (minD - d) * 0.5;
           const nx = dx / d;
           const ny = dy / d;
           a.x -= nx * push;
@@ -2667,9 +3050,10 @@ export class SandFrontGame {
       }
     }
     for (const u of ground) {
-      u.x = Math.max(10, Math.min(WORLD_W - 10, u.x));
-      u.y = Math.max(10, Math.min(WORLD_H - 10, u.y));
-      if (this.worldBlocked(u.x, u.y, 4)) this._unstickUnit(u);
+      this._pushOutOfSolids(u);
+      u.x = Math.max(u.r + 2, Math.min(WORLD_W - u.r - 2, u.x));
+      u.y = Math.max(u.r + 2, Math.min(WORLD_H - u.r - 2, u.y));
+      if (this.worldBlocked(u.x, u.y, u.r)) this._unstickUnit(u);
     }
   }
 
@@ -2769,160 +3153,226 @@ export class SandFrontGame {
    * @param {number} dt
    */
   _steer(u, tx, ty, dt) {
+    if (u.domain === "air") {
+      this._steerAir(u, tx, ty, dt);
+      return;
+    }
+    this._steerGround(u, tx, ty, dt);
+  }
+
+  /**
+   * Free steering for aircraft (not grid-bound).
+   * @param {Unit} u
+   * @param {number} tx
+   * @param {number} ty
+   * @param {number} dt
+   */
+  _steerAir(u, tx, ty, dt) {
     const dx = tx - u.x;
     const dy = ty - u.y;
     const len = Math.hypot(dx, dy) || 1;
     let ax = dx / len;
     let ay = dy / len;
-
-    // Separation — ground tanks hard-avoid all other ground units
     for (const o of this.units) {
-      if (o === u || o.hp <= 0) continue;
+      if (o === u || o.hp <= 0 || o.domain !== "air") continue;
       const ddx = u.x - o.x;
       const ddy = u.y - o.y;
       const d = Math.hypot(ddx, ddy) || 0.01;
-      if (u.domain !== "air" && o.domain !== "air") {
-        const minD = u.r + o.r + 2;
-        if (d < minD * 2.2) {
-          const push = d < minD ? 3.2 + ((minD - d) / minD) * 2.8 : 1.15;
-          ax += (ddx / d) * push;
-          ay += (ddy / d) * push;
-          // Side-step bias so two tanks don't freeze nose-to-nose
-          if (d < minD * 1.4) {
-            ax += (-ddy / d) * 0.55;
-            ay += (ddx / d) * 0.55;
-          }
-        }
-      } else if (u.domain === "air" && o.domain === "air" && d < 22) {
+      if (d < 22) {
         ax += (ddx / d) * 0.55;
         ay += (ddy / d) * 0.55;
       }
     }
+    const al = Math.hypot(ax, ay) || 1;
+    const nx = ax / al;
+    const ny = ay / al;
+    const step = u.speed * dt;
+    u.x = Math.max(10, Math.min(WORLD_W - 10, u.x + nx * step));
+    u.y = Math.max(10, Math.min(WORLD_H - 10, u.y + ny * step));
+    u.facing = turnToward(u.facing, Math.atan2(ny, nx), dt * 5);
+    u.bob += dt * 5;
+  }
 
-    // Ground units: grid A* (static＋tanks) + local slide
-    if (u.domain !== "air") {
-      u.pathAge += dt;
-      const moved = Math.hypot(u.x - u.prevX, u.y - u.prevY);
-      if (moved < u.speed * dt * 0.22) u.stuckT += dt;
-      else u.stuckT = Math.max(0, u.stuckT - dt * 0.8);
-      u.prevX = u.x;
-      u.prevY = u.y;
+  /**
+   * Ground tanks: 8-dir maze follow toward path cell centers.
+   * Keeps wait／repath when the next cell is occupied (no squeeze through tanks).
+   * @param {Unit} u
+   * @param {number} tx
+   * @param {number} ty
+   * @param {number} dt
+   */
+  _steerGround(u, tx, ty, dt) {
+    const approachX = tx;
+    const approachY = ty;
 
-      if (this.worldBlocked(u.x, u.y, 4) || !this._groundUnitClear(u.x, u.y, u, 0.15)) {
-        this._unstickUnit(u);
-      }
+    if (u.graceT > 0) {
+      u.graceT -= dt;
+      u.stuckT = 0;
+      u.escapeT = 0;
+      u.escapeCol = -1;
+      u.escapeRow = -1;
+    }
 
-      const here = worldToCell(u.x, u.y);
-      const goal = worldToCell(tx, ty);
-      if (here && goal) {
-        let pathBlocked = false;
-        if (u.path && u.pathI < u.path.length) {
-          const wp = u.path[u.pathI];
-          if (this.isGroundBlocked(wp.col, wp.row) || this._cellHasOtherTank(wp.col, wp.row, u.id)) {
-            pathBlocked = true;
-          }
-        }
-        const goalShift =
-          u.pathGc < 0 || Math.abs(u.pathGc - goal.col) + Math.abs(u.pathGr - goal.row) >= 2;
-        const needPath =
-          !u.path ||
-          pathBlocked ||
-          u.stuckT > 0.32 ||
-          (goalShift && u.pathAge > 0.22) ||
-          u.pathAge > 0.85 ||
-          (u.pathI >= u.path.length && u.pathAge > 0.15);
+    u.pathAge += dt;
+    const moved = Math.hypot(u.x - u.prevX, u.y - u.prevY);
+    if (u.graceT <= 0) {
+      if (moved < u.speed * dt * 0.18) u.stuckT += dt;
+      else u.stuckT = Math.max(0, u.stuckT - dt);
+    }
+    u.prevX = u.x;
+    u.prevY = u.y;
 
-        if (needPath) {
-          if (u.stuckT > 0.32) {
-            this._unstickUnit(u);
-            u.stuckT = 0;
-            this._refreshGroundOccupy();
-          }
-          const h2 = worldToCell(u.x, u.y) || here;
-          u.path = this._findPathForUnit(h2.col, h2.row, goal.col, goal.row, u);
-          u.pathI = u.path && u.path.length > 1 ? 1 : 0;
-          u.pathGc = goal.col;
-          u.pathGr = goal.row;
-          u.pathAge = 0;
-        }
+    if (this.worldBlocked(u.x, u.y, u.r)) this._pushOutOfSolids(u);
 
-        if (this._lineClear(here.col, here.row, goal.col, goal.row, u.id, true)) {
-          ax = dx / len;
-          ay = dy / len;
-        } else if (u.path && u.path.length) {
-          while (u.pathI < u.path.length) {
-            const wp = cellCenter(u.path[u.pathI].col, u.path[u.pathI].row);
-            if (Math.hypot(wp.x - u.x, wp.y - u.y) < CELL * 0.4) u.pathI++;
-            else break;
-          }
-          if (u.pathI < u.path.length) {
-            const a = u.path[u.pathI];
-            let lx = a.col * CELL + CELL / 2;
-            let ly = a.row * CELL + CELL / 2;
-            if (u.pathI + 1 < u.path.length) {
-              const b = u.path[u.pathI + 1];
-              if (!this._cellHasOtherTank(b.col, b.row, u.id)) {
-                lx = (lx + b.col * CELL + CELL / 2) * 0.5;
-                ly = (ly + b.row * CELL + CELL / 2) * 0.5;
-              }
-            }
-            const pdx = lx - u.x;
-            const pdy = ly - u.y;
-            const pl = Math.hypot(pdx, pdy) || 1;
-            ax = pdx / pl;
-            ay = pdy / pl;
-          }
-        }
-      }
-
-      // Soft push from nearby blocked cells
-      const cell = worldToCell(u.x, u.y);
-      if (cell) {
-        for (let dr = -2; dr <= 2; dr++) {
-          for (let dc = -2; dc <= 2; dc++) {
-            if (!this.isGroundBlocked(cell.col + dc, cell.row + dr)) continue;
-            const ox = (cell.col + dc) * CELL + CELL / 2;
-            const oy = (cell.row + dr) * CELL + CELL / 2;
-            const ddx = u.x - ox;
-            const ddy = u.y - oy;
-            const d = Math.hypot(ddx, ddy);
-            if (d > 0 && d < CELL * 1.35) {
-              ax += (ddx / d) * 1.5;
-              ay += (ddy / d) * 1.5;
-            }
-          }
-        }
+    if (u.escapeT > 0) {
+      u.escapeT -= dt;
+      const esc = cellCenter(u.escapeCol, u.escapeRow);
+      const ed = Math.hypot(esc.x - u.x, esc.y - u.y);
+      const escBlocked =
+        this.isGroundBlocked(u.escapeCol, u.escapeRow) ||
+        this._cellHasOtherTank(u.escapeCol, u.escapeRow, u.id);
+      if (ed < CELL * 0.35 || u.escapeT <= 0 || escBlocked) {
+        u.escapeT = 0;
+        u.escapeCol = -1;
+        u.escapeRow = -1;
+      } else {
+        tx = esc.x;
+        ty = esc.y;
       }
     }
 
-    const al = Math.hypot(ax, ay) || 1;
-    let nx = ax / al;
-    let ny = ay / al;
+    if (u.graceT <= 0 && u.escapeT <= 0 && u.stuckT > 0.45) {
+      if (this._beginEscape(u, approachX, approachY)) {
+        const esc = cellCenter(u.escapeCol, u.escapeRow);
+        tx = esc.x;
+        ty = esc.y;
+      } else {
+        this._unstickUnit(u, approachX, approachY);
+        this._refreshGroundOccupy();
+        u.stuckT = 0;
+      }
+    }
+
+    const here = worldToCell(u.x, u.y);
+    const goal = worldToCell(tx, ty);
+    let nx = 0;
+    let ny = 0;
+    /** @type {{ x: number, y: number } | null} */
+    let aimPt = null;
+
+    if (here && goal) {
+      let pathBlocked = false;
+      if (u.path && u.pathI < u.path.length) {
+        const wp = u.path[u.pathI];
+        if (this.isGroundBlocked(wp.col, wp.row)) pathBlocked = true;
+      }
+      const goalShift =
+        u.pathGc < 0 || Math.abs(u.pathGc - goal.col) + Math.abs(u.pathGr - goal.row) >= 2;
+      const needPath =
+        !u.path ||
+        pathBlocked ||
+        u.stuckT > 0.4 ||
+        (goalShift && u.pathAge > 0.2) ||
+        u.pathAge > 0.9 ||
+        (u.pathI >= (u.path?.length ?? 0) && u.pathAge > 0.2);
+
+      if (needPath) {
+        this._refreshGroundOccupy();
+        const h2 = worldToCell(u.x, u.y) || here;
+        u.path = this._findPathForUnit(h2.col, h2.row, goal.col, goal.row, u);
+        u.pathI = u.path && u.path.length > 1 ? 1 : 0;
+        u.pathGc = goal.col;
+        u.pathGr = goal.row;
+        u.pathAge = 0;
+      }
+
+      if (u.path && u.path.length) {
+        while (u.pathI < u.path.length) {
+          const c = cellCenter(u.path[u.pathI].col, u.path[u.pathI].row);
+          if (Math.hypot(c.x - u.x, c.y - u.y) < CELL * 0.28) u.pathI++;
+          else break;
+        }
+      }
+
+      if (u.path && u.pathI < u.path.length) {
+        const wp = u.path[u.pathI];
+        if (this._cellHasOtherTank(wp.col, wp.row, u.id)) {
+          u.stuckT += dt * 0.6;
+          const waitLim = u.id % 2 === 0 ? 0.5 : 0.28;
+          if (u.stuckT > waitLim) {
+            u.path = null;
+            u.pathAge = 1;
+          }
+        } else {
+          // Drive straight at the waypoint center (ortho or diagonal). Do not
+          // re-center onto the current tile — that caused spawn-pad oscillation.
+          const dest = cellCenter(wp.col, wp.row);
+          const pdx = dest.x - u.x;
+          const pdy = dest.y - u.y;
+          const pl = Math.hypot(pdx, pdy) || 1;
+          if (pl > 0.35) {
+            nx = pdx / pl;
+            ny = pdy / pl;
+            aimPt = dest;
+          }
+        }
+      } else if (!u.path && u.graceT <= 0 && u.escapeT <= 0) {
+        u.stuckT += dt * 0.4;
+        if (u.stuckT > 0.3) this._beginEscape(u, approachX, approachY);
+      }
+    }
+
     const step = u.speed * dt;
     let nxPos = u.x + nx * step;
     let nyPos = u.y + ny * step;
+    if (aimPt && (nx !== 0 || ny !== 0)) {
+      if ((aimPt.x - u.x) * (aimPt.x - nxPos) <= 0) nxPos = aimPt.x;
+      if ((aimPt.y - u.y) * (aimPt.y - nyPos) <= 0) nyPos = aimPt.y;
+    }
 
-    if (u.domain !== "air") {
-      const blockedTerrain = this.worldBlocked(nxPos, nyPos, 5);
-      const blockedUnit = !this._groundUnitClear(nxPos, nyPos, u, 0.35);
+    if (nx !== 0 || ny !== 0) {
+      const destCell = aimPt ? worldToCell(aimPt.x, aimPt.y) : null;
+      const blockedTerrain = this.worldBlocked(nxPos, nyPos, u.r);
+      const blockedUnit = destCell
+        ? !this._groundUnitClearGridStep(nxPos, nyPos, u, destCell.col, destCell.row)
+        : !this._groundUnitClear(nxPos, nyPos, u, UNIT_GAP);
       if (blockedTerrain || blockedUnit) {
         const slid = this._groundSlideMove(u, nx, ny, step);
-        nxPos = slid.x;
-        nyPos = slid.y;
-        nx = slid.nx;
-        ny = slid.ny;
-        if (!slid.ok) u.stuckT += dt * 0.65;
+        if (slid.ok) {
+          nxPos = slid.x;
+          nyPos = slid.y;
+          nx = slid.nx;
+          ny = slid.ny;
+        } else {
+          nxPos = u.x;
+          nyPos = u.y;
+          nx = 0;
+          ny = 0;
+          if (u.graceT <= 0) {
+            u.stuckT += dt * 0.9;
+            u.path = null;
+          }
+        }
+      } else {
+        u.stuckT = Math.max(0, u.stuckT - dt * 1.2);
       }
     }
 
-    u.x = Math.max(10, Math.min(WORLD_W - 10, nxPos));
-    u.y = Math.max(10, Math.min(WORLD_H - 10, nyPos));
-    u.facing = turnToward(u.facing, Math.atan2(ny, nx), dt * (u.domain === "air" ? 5 : 7));
-    if (u.domain === "air") {
-      u.bob += dt * 5;
-    } else if (u.dustT <= 0) {
-      u.dustT = 0.05 + Math.random() * 0.04;
-      this._emitDust(u.x - nx * 6, u.y - ny * 6, 1);
+    const ox = u.x;
+    const oy = u.y;
+    u.x = Math.max(u.r + 2, Math.min(WORLD_W - u.r - 2, nxPos));
+    u.y = Math.max(u.r + 2, Math.min(WORLD_H - u.r - 2, nyPos));
+    if (nx !== 0 || ny !== 0) {
+      u.facing = turnToward(u.facing, Math.atan2(ny, nx), dt * 8);
+    }
+    const dist = Math.hypot(u.x - ox, u.y - oy);
+    if (dist > 0.02) {
+      const along = nx * Math.cos(u.facing) + ny * Math.sin(u.facing);
+      u.trackOff += dist * (along >= 0 ? 1 : -1) * 1.4;
+      if (u.dustT <= 0) {
+        u.dustT = 0.05 + Math.random() * 0.04;
+        this._emitDust(u.x - nx * 6, u.y - ny * 6, 1);
+      }
     }
   }
 
