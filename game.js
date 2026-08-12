@@ -3699,6 +3699,37 @@ export class SandFrontGame {
   }
 
   /**
+   * Count how many sibling wave members are currently engaging a target (unit or building).
+   * Used for spread-fire: deprioritize targets already being shot at by brothers-in-arms.
+   * @param {Unit} u
+   * @param {number} targetId
+   * @returns {number}
+   */
+  _waveEngagedCount(u, targetId) {
+    const brain = this.factions[u.side]?.brain;
+    if (!brain?.waveIds || !brain.waveIds.length) return 0;
+    let count = 0;
+    for (const id of brain.waveIds) {
+      if (id === u.id) continue;
+      const sib = this.units.find((x) => x.id === id && x.hp > 0);
+      if (!sib || !sib.dispatched) continue;
+      // Sibling is engaging the same target via lock or active shot.
+      if (sib.targetId === targetId) {
+        count++;
+        continue;
+      }
+      // Check for in-flight shots from this sibling toward the target.
+      for (const s of this.shots) {
+        if (s.side === u.side && s.targetId === targetId && s.life > 0) {
+          count++;
+          break;
+        }
+      }
+    }
+    return count;
+  }
+
+  /**
    * Best known enemy building for strategic strikes — avoids recent failures,
    * prefers fresh enemy seats, and respects cooldown blacklists.
    * @param {Side} side
@@ -3842,7 +3873,38 @@ export class SandFrontGame {
       }
     }
     // Still prosecuting a living objective — leave their march alone.
-    if (liveWave.length && obj) return;
+    if (liveWave.length && obj) {
+      // Dynamic regroup: detect when the wave is being decimated (>50% losses)
+      // but survivors are still alive and engaged. Instead of letting them
+      // continue into certain death, trigger an early regroup to reform with
+      // fresh reinforcements before re-engaging.
+      const originalWaveSize = brain.waveIds.length;
+      if (originalWaveSize >= 4 && liveWave.length / originalWaveSize < 0.5) {
+        // Wave is critically under-strength — abort and regroup.
+        brain.pendingStrikeObjId = null;
+        for (const u of liveWave) this._cmdUndispatch(u);
+        if (side === this.you) {
+          this.message = "指揮：波次撤退 · 裝填";
+          this.pushLog("波次撤退 · 裝填");
+        } else {
+          this.pushLog(`${this.factions[side].short}波次撤退`);
+        }
+        // Mark the objective as partially defended so we don't immediately re-strike.
+        brain.objCoolUntil[obj.id] = Math.max(
+          brain.objCoolUntil[obj.id] ?? 0,
+          this.time + 12,
+        );
+        // Fold survivors into muster for regroup rather than scattering to park.
+        if (brain.stance === "defend") this._cmdAssignGuard(side);
+        else if (brain.stance === "scout") this._cmdAssignExploreStandby(side);
+        else {
+          brain.waveIds = [];
+          this._cmdAssignMuster(side);
+        }
+        return;
+      }
+      return;
+    }
 
     brain.pendingStrikeObjId = null;
     for (const u of liveWave) this._cmdUndispatch(u);
@@ -4409,6 +4471,24 @@ export class SandFrontGame {
       }
     }
 
+    // Dynamic approach adjustment: if enemy units are massed near the current
+    // flank approach point, switch to a different lateral so the wave doesn't
+    // walk into an ambush. Only re-pick when the current approach is actively blocked.
+    if (brain.approachActive && obj) {
+      const blocking = this._approachBlocked(side, brain, obj);
+      if (blocking) {
+        // Flip to the opposite flank and reset via-points so units replan.
+        brain.approachSign = -brain.approachSign;
+        this._cmdPickApproach(side, obj);
+        for (const u of this.units) {
+          if (u.side !== side || !u.dispatched || u.directive?.kind !== "strike") continue;
+          u.strikeViaDone = false;
+          u.path = null;
+          u.pathAge = 3; // force repath on next tick
+        }
+      }
+    }
+
     for (const u of this.units) {
       if (u.side !== side || u.hp <= 0 || !u.dispatched) continue;
       if (u.directive?.kind !== "strike") {
@@ -4432,6 +4512,37 @@ export class SandFrontGame {
         u.path = null;
       }
     }
+  }
+
+  /**
+   * Check if the current flank approach is blocked by enemy units or turrets.
+   * @param {Side} side
+   * @param {CommandBrain} brain
+   * @param {Building} obj
+   * @returns {boolean}
+   */
+  _approachBlocked(side, brain, obj) {
+    if (!brain.approachActive) return false;
+    const approachX = brain.approachX;
+    const approachY = brain.approachY;
+    // Count enemy units/turrets within a radius of the approach point.
+    let threatCount = 0;
+    for (const o of this.units) {
+      if (o.side === side || o.hp <= 0) continue;
+      const d = Math.hypot(o.x - approachX, o.y - approachY);
+      if (d < CELL * 3.5) threatCount++;
+    }
+    for (const b of this.buildings) {
+      if (b.side === side || b.hp <= 0) continue;
+      if (b.kind !== "turret" && b.kind !== "silo") continue;
+      const d = Math.hypot(b.x - approachX, b.y - approachY);
+      if (d < CELL * 4) threatCount++;
+    }
+    // Blocked if there are more threats than the wave can handle at once.
+    const waveStrength = brain.waveIds.filter((id) =>
+      this.units.some((u) => u.id === id && u.hp > 0),
+    ).length;
+    return threatCount >= Math.max(2, Math.ceil(waveStrength * 0.5));
   }
 
   /**
@@ -6222,7 +6333,12 @@ export class SandFrontGame {
         const len = Math.hypot(dx, dy) || 1;
         const px = -dy / len;
         const py = dx / len;
-        const slot = ((u.id * 5) % 7) - 3;
+        // Cohesion: if sibling wave members are falling behind (stuck or far),
+        // tighten the slot spread so stragglers don't get isolated. The leader's
+        // progress sets the pace — trailing units compress toward the center line.
+        const cohesion = this._waveCohesionFactor(u, brain);
+        const slotBase = ((u.id * 5) % 7) - 3;
+        const slot = slotBase * (0.6 + 0.4 * cohesion); // 1.0 when tight, ~0.6 when spread
         const raw = {
           x: brain.approachX + px * slot * (CELL * 0.8),
           y: brain.approachY + py * slot * (CELL * 0.8),
@@ -6258,6 +6374,43 @@ export class SandFrontGame {
       return this._snapMarchPoint(dir.x, dir.y, u, null);
     }
     return { x: dir.x, y: dir.y };
+  }
+
+  /**
+   * Cohesion factor for wave slot spread (1 = full spread, ~0.3 = tightened).
+   * Measures how far behind the leading sibling this unit is; trailing units compress
+   * toward the center line so stragglers don't get isolated from the pack.
+   * @param {Unit} u
+   * @param {CommandBrain} brain
+   * @returns {number} 0..1 (higher = more spread, lower = tighter cohesion)
+   */
+  _waveCohesionFactor(u, brain) {
+    const waveIds = brain?.waveIds ?? [];
+    if (!waveIds.length || !brain.approachActive) return 1;
+    // Find the leading sibling's progress along the approach vector.
+    const dx = u.directive.x - brain.approachX;
+    const dy = u.directive.y - brain.approachY;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = dx / len;
+    const ny = dy / len;
+    let leadProgress = 0;
+    for (const id of waveIds) {
+      if (id === u.id) continue;
+      const sib = this.units.find((x) => x.id === id && x.hp > 0);
+      if (!sib || !sib.dispatched) continue;
+      // Project sibling position onto the approach axis.
+      const sx = sib.x - brain.approachX;
+      const sy = sib.y - brain.approachY;
+      const proj = (sx * nx + sy * ny) / len;
+      if (proj > leadProgress) leadProgress = proj;
+    }
+    // Project this unit's position onto the same axis.
+    const ux = u.x - brain.approachX;
+    const uy = u.y - brain.approachY;
+    const myProj = (ux * nx + uy * ny) / len;
+    // Gap behind the leader: if we're > 2 cells behind, compress slots.
+    const gapCells = Math.max(0, leadProgress - myProj);
+    return Math.max(0.3, 1 - gapCells * 0.15);
   }
 
   /**
@@ -6865,6 +7018,12 @@ export class SandFrontGame {
       if (d <= u.range) value *= 1.5;
       // Intercept: bonus to enemies near own units (help allies in combat).
       if (u.intent === "intercept" && d < 160 && this._unitNearAlly(o, u.side)) value *= 1.25;
+      // Wave spread-fire: deprioritize targets already engaged by sibling wave
+      // members so DPS isn't wasted on overkill. Only applies to active strike waves.
+      if (u.dispatched) {
+        const engaged = this._waveEngagedCount(u, o.id);
+        if (engaged > 0) value *= Math.max(0.45, 1 - engaged * 0.35);
+      }
       const s = this._threatScore(d, value);
       if (cur && u.targetKind === "unit" && o.id === u.targetId) curScore = s;
       if (s < bestScore) {
@@ -6882,6 +7041,12 @@ export class SandFrontGame {
         let value = this._strategicValue(u.intent, "building", b.kind, null);
         // Command strike objective outranks local pad chaff.
         if (strikeId != null && b.id === strikeId) value *= 2.8;
+        // Wave spread-fire on buildings: deprioritize structures already being
+        // shot at by sibling wave members to avoid over-concentrating fire.
+        if (u.dispatched && b.id !== strikeId) {
+          const engaged = this._waveEngagedCount(u, b.id);
+          if (engaged > 0) value *= Math.max(0.5, 1 - engaged * 0.3);
+        }
         const s = this._threatScore(d, value);
         if (cur && u.targetKind === "building" && b.id === u.targetId) curScore = s;
         if (s < bestScore) {
