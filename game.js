@@ -446,8 +446,8 @@ export class SandFrontGame {
     /** Camera top-left in world pixels (map area below HUD) */
     this.camX = 0;
     this.camY = 0;
-    /** Soft-follow own base when not panning／tracking */
-    this.camFollow = true;
+    /** @deprecated auto-follow removed — camera only moves on explicit input or unit selection */
+    this.camFollow = false;
     /** @type {{ side: Side, t: number } | null} */
     this.camTrack = null;
     /** Currently focused unit for camera follow／selection; null = none */
@@ -1955,7 +1955,7 @@ export class SandFrontGame {
     this.shake = 0;
     this.camX = 0;
     this.camY = 0;
-    this.camFollow = true;
+    this.camFollow = false;
     this.camTrack = null;
     this.camFocusUnit = null;
     this._initIntel(n);
@@ -2029,7 +2029,6 @@ export class SandFrontGame {
       brain.waveIds = [];
     }
     this.centerOnSide(this.you);
-    this.camFollow = true;
   }
 
   /** Copy rectangular zones into per-cell claims. */
@@ -2184,7 +2183,8 @@ export class SandFrontGame {
    */
   clearCamFocus() {
     this.camFocusUnit = null;
-    this.camFollow = true;
+    this.camTrack = null;
+    this.camFollow = false;
   }
 
   /**
@@ -2234,7 +2234,7 @@ export class SandFrontGame {
       const u = this.camFocusUnit;
       if (u.hp <= 0 || !this.units.includes(u)) {
         this.camFocusUnit = null;
-        this.camFollow = true;
+        this.camTrack = null;
         return;
       }
       const tx = u.x - this.viewW / 2;
@@ -2268,13 +2268,7 @@ export class SandFrontGame {
       this.camTrack = null;
     }
 
-    if (!this.camFollow) return;
-    const home = this._homePoint(this.you);
-    const tx = home.x - this.viewW / 2;
-    const ty = home.y - this.viewMapH / 2;
-    this.camX += (tx - this.camX) * 0.04;
-    this.camY += (ty - this.camY) * 0.04;
-    this.clampCam();
+    // No auto-follow: camera stays still unless a unit is selected or an explicit action triggers tracking
   }
 
   /**
@@ -2939,8 +2933,6 @@ export class SandFrontGame {
           ? `託管生產${label}（${maxT.toFixed(1)}s）`
           : `${label}生產中（${maxT.toFixed(1)}s）`;
       this.pushLog(`我方生產${label}`);
-      this.camTrack = { side, t: Math.min(4, maxT + 0.5) };
-      this.camFollow = false;
     } else {
       this.pushLog(`${f.name}生產${label}`);
     }
@@ -3336,13 +3328,10 @@ export class SandFrontGame {
           const need = brain?.musterNeed ?? 2;
           this.message = `${label}完工 · 待命協防（${ready}/${need}）`;
           this.pushLog(`我方${label}→待命`);
-          this.camTrack = { side: f.id, t: 2.8 };
         } else {
           this.message = `${label}已出發`;
           this.pushLog(`我方${label}出發`);
-          this.camTrack = { side: f.id, t: order.intent === "scout" ? 5 : 3.5 };
         }
-        this.camFollow = false;
       } else {
         this.pushLog(staging ? `${f.name}${label}→待命` : `${f.name}${label}`);
         if (Math.random() < 0.45) {
@@ -6083,8 +6072,10 @@ export class SandFrontGame {
     for (const u of this.units) {
       if (u.side === silo.side || u.hp <= 0) continue;
       if (u.domain !== "air") continue;
-      if (!this._sideSeesNow(silo.side, u.x, u.y)) continue;
       const d = Math.hypot(u.x - silo.x, u.y - silo.y);
+      // Silo has radar detection within its engagement envelope:
+      // air targets within SILO_MAX_RANGE can be locked even in fog.
+      if (!this._sideSeesNow(silo.side, u.x, u.y) && d > SILO_MAX_RANGE) continue;
       if (d < SILO_MIN_RANGE || d > SILO_MAX_RANGE) continue;
       const value = this._strategicValue("silo", "unit", null, u);
       const score = this._threatScore(d, value);
@@ -6885,7 +6876,7 @@ export class SandFrontGame {
     // Standby／explore: never acquire buildings — peel fog; shoot on the move only.
     if (!standby && !exploring) {
       for (const b of this.buildings) {
-        if (b.side === u.side) continue;
+        if (b.side === u.side || b.hp <= 0) continue;
         if (!this._sideKnowsWorld(u.side, b.x, b.y)) continue;
         const d = Math.hypot(b.x - u.x, b.y - u.y);
         let value = this._strategicValue(u.intent, "building", b.kind, null);
@@ -6943,7 +6934,7 @@ export class SandFrontGame {
       }
       return o;
     }
-    const b = this.buildings.find((x) => x.id === u.targetId) || null;
+    const b = this.buildings.find((x) => x.id === u.targetId && x.hp > 0) || null;
     if (!b || !this._sideKnowsWorld(u.side, b.x, b.y)) {
       u.targetId = null;
       u.targetKind = null;
@@ -7300,7 +7291,7 @@ export class SandFrontGame {
       }
       if (!hit) {
         for (const b of this.buildings) {
-          if (b.side === s.side) continue;
+          if (b.side === s.side || b.hp <= 0) continue;
           if (Math.hypot(b.x - s.x, b.y - s.y) < CELL * (s.kind === "missile" ? 0.55 : 0.42)) {
             this._damageBuilding(b, s.dmg, s.side);
             hit = true;

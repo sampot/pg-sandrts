@@ -713,8 +713,7 @@ btnHostDock?.addEventListener("click", () => toggleHost());
 btnHome?.addEventListener("click", async () => {
   await audio.unlock();
   game.centerOnSide(game.you);
-  game.camFollow = true;
-  setStatus("鏡頭回到本方營地");
+  setStatus("鏡頭已移至本方營地");
   showHudControls();
 });
 
