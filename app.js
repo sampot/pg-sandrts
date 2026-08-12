@@ -626,14 +626,31 @@ canvas.addEventListener("pointerup", (ev) => {
     const wasMini = drag.minimap;
     if (wasMini) {
       scheduleShowHud(850);
-    } else if (!wasPan && game.status === "playing" && !game.hosted) {
+    } else if (!wasPan && game.status === "playing") {
       if (!hitMinimap(x, y, game)) {
         const cell = game.screenToCell(x, y);
         if (cell) {
-          game.tryBuildPlayer(game.buildPick, cell.col, cell.row);
-          setStatus(game.message);
-          syncUi();
-          showHudControls();
+          // Unit selection — works in both manual and hosted modes
+          const w = game.screenToWorld(x, y);
+          const unit = game.unitAtWorldPos(w.x, w.y);
+          if (unit) {
+            game.selectUnit(unit.side, unit.id);
+            const name = game.factions[unit.side]?.name ?? "部隊";
+            setStatus(`追蹤：${name}`);
+            showHudControls();
+          } else if (!game.hosted) {
+            // Empty ground: clear camera focus, then build
+            game.clearCamFocus();
+            game.tryBuildPlayer(game.buildPick, cell.col, cell.row);
+            setStatus(game.message);
+            syncUi();
+            showHudControls();
+          } else {
+            // Hosted mode: click on empty ground cancels unit tracking
+            game.clearCamFocus();
+            setStatus("取消追蹤");
+            showHudControls();
+          }
         }
       }
     } else if (wasPan) {

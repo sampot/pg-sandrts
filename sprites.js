@@ -65,14 +65,33 @@ export function drawHudChrome(ctx, game) {
   ctx.fillRect(0, 0, vw, HUD_H);
   ctx.fillStyle = "rgba(212, 163, 90, 0.35)";
   ctx.fillRect(0, HUD_H - 1, vw, 1);
-  ctx.fillStyle = "#f5e6c8";
-  ctx.font = "600 12px system-ui, sans-serif";
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
+
   const alive = game.factions.filter((f) => f.alive).length;
-  ctx.fillText(`香料 ${Math.floor(game.spice)} · 分 ${game.score}`, padX, HUD_H * 0.5);
+  const halfH = HUD_H * 0.5;
+  ctx.fillStyle = "#f5e6c8";
+  ctx.textBaseline = "middle";
+
+  // Left: spice + score (proportional)
+  ctx.textAlign = "left";
+  ctx.font = "600 12px system-ui, sans-serif";
+  ctx.fillText(`香料 ${Math.floor(game.spice)} · 分 ${game.score}`, padX, halfH);
+
+  // Right: timer in monospace, zero-padded → digits never jump.
+  // Fixed right edge at vw - padX; emoji sits left of the constant-width digits.
+  const t = Math.max(0, Math.floor(game.playTime));
+  const mm = String(Math.floor(t / 60)).padStart(2, "0");
+  const ss = String(t % 60).padStart(2, "0");
+  const timeStr = `⏱ ${mm}:${ss}`;
   ctx.textAlign = "right";
-  ctx.fillText(`${alive}/${game.playerCount}方`, vw - padX, HUD_H * 0.5);
+  ctx.font = "600 12px ui-monospace, monospace";
+  ctx.fillText(timeStr, vw - padX, halfH);
+
+  // Alive count: right-aligned just left of the timer with a stable gap
+  const timerW = ctx.measureText(timeStr).width;
+  const aliveStr = `${alive}/${game.playerCount}方`;
+  ctx.font = "600 12px system-ui, sans-serif";
+  ctx.fillText(aliveStr, vw - padX - timerW - 8, halfH);
+
   ctx.restore();
 }
 
@@ -1142,6 +1161,23 @@ export function drawUnit(ctx, u, game) {
   ctx.save();
   ctx.translate(u.x, u.y);
 
+  if (game && game.camFocusUnit === u) {
+    const ink = faction?.ink ?? "#d4a017";
+    const pulse = 0.5 + 0.3 * Math.sin(game.time * 5);
+    const ringR = u.r + 4.5;
+    ctx.strokeStyle = hexAlpha(ink, pulse * 0.55);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = hexAlpha(ink, 0.12 + pulse * 0.08);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR + 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Shadow
   ctx.fillStyle = "rgba(20, 14, 8, 0.35)";
   ctx.beginPath();
@@ -1262,6 +1298,20 @@ function drawFlyer(ctx, u, game) {
   ctx.fill();
   ctx.globalAlpha = 1;
   ctx.restore();
+
+  // Selection ring around a focused flyer
+  if (game && game.camFocusUnit === u) {
+    const ink = game.factions[u.side]?.ink ?? "#d4a017";
+    const pulse = 0.5 + 0.3 * Math.sin(game.time * 5);
+    const ringR = u.r + 5;
+    ctx.strokeStyle = hexAlpha(ink, pulse * 0.55);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(u.x, u.y + bob, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   if (u.muzzle > 0) {
     const a = Math.min(1, u.muzzle * 7);

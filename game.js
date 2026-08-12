@@ -96,6 +96,9 @@ export const ZONE = 8;
  *   objCoolUntil: Record<number, number>,
  *   lastFailSide: number | null,
  *   reassessT: number,
+ *   defendHoldT: number,
+ *   adaptiveShift: boolean,
+ *   adaptiveShiftT: number,
  * }} CommandBrain
  * @typedef {{
  *   id: number, side: Side, x: number, y: number,
@@ -114,6 +117,7 @@ export const ZONE = 8;
  *   huntX: number, huntY: number, huntT: number,
  *   escapeCol: number, escapeRow: number, escapeT: number,
  *   graceT: number,
+ *   lastFireT: number,
  *   moveAnchorX: number, moveAnchorY: number, moveAnchorT: number,
  *   guardFails: { x: number, y: number }[],
  *   guardPickN: number,
@@ -244,11 +248,11 @@ const FOG_SPICE_CAP = 52;
 /** Income pulse period (seconds) — spice drain uses the same cadence. */
 const SPICE_INCOME_PERIOD = 1.6;
 /**
- * Map spice budget ≈ 15 minutes under full pressure.
+ * Map spice budget ≈ 10 minutes under full pressure.
  * Pressure ≈ one spice-patch extractor per seat (2–4 players).
  * cells × reserve / seats × period ≈ SPICE_MAP_DURATION_T.
  */
-const SPICE_MAP_DURATION_T = 15 * 60;
+const SPICE_MAP_DURATION_T = 10 * 60;
 /** Patch cells: 2p→16, 3p→18, 4p→20 (more seats → more contested spots). */
 function spiceTargetCells(playerCount) {
   const n = Math.max(2, Math.min(4, playerCount | 0));
@@ -425,6 +429,8 @@ export class SandFrontGame {
     this.raids = 0;
     this.time = 0;
     this.incomeT = 0;
+    /** Elapsed play time excluding pauses (seconds) */
+    this.playTime = 0;
     /** 託管：seat 0 建設／出擊交由 AI */
     this.hosted = false;
     /** Human strategic goal — command brain respects this when not hosted */
@@ -455,6 +461,8 @@ export class SandFrontGame {
     this.camFollow = true;
     /** @type {{ side: Side, t: number } | null} */
     this.camTrack = null;
+    /** Currently focused unit for camera follow／selection; null = none */
+    this.camFocusUnit = /** @type {import('../game.js').Unit | null} */ (null);
     /** Logical viewport (grows with screen → wider FOV) */
     this.viewW = W;
     this.viewH = H;
@@ -598,6 +606,9 @@ export class SandFrontGame {
       objCoolUntil: {},
       lastFailSide: null,
       reassessT: 0,
+      defendHoldT: 0,
+      adaptiveShift: false,
+      adaptiveShiftT: 0,
     };
   }
 
@@ -633,11 +644,12 @@ export class SandFrontGame {
         human: i === 0,
         personality,
         produce: null,
-        brain: this._makeBrain(personality),
-        fogSpiceEarned: 0,
-        foundBuildings: new Set(),
-        foundSpice: new Set(),
-      });
+      brain: this._makeBrain(personality),
+      fogSpiceEarned: 0,
+      foundBuildings: new Set(),
+      foundSpice: new Set(),
+      successScore: 0,
+    });
     }
   }
 
@@ -1962,6 +1974,7 @@ export class SandFrontGame {
     this.raids = 0;
     this.time = 0;
     this.incomeT = 0;
+    this.playTime = 0;
     this.buildPick = "turret";
     this.raidIntent = intent;
     this.playerGoal = goal;
@@ -1977,6 +1990,7 @@ export class SandFrontGame {
     this.camY = 0;
     this.camFollow = true;
     this.camTrack = null;
+    this.camFocusUnit = null;
     this._initIntel(n);
     this.spiceLeft = new Map();
     this.spiceCells = this.spiceLeft;
@@ -2153,6 +2167,7 @@ export class SandFrontGame {
   centerOnWorld(wx, wy) {
     this.camFollow = false;
     this.camTrack = null;
+    this.camFocusUnit = null;
     this.camX = wx - this.viewW / 2;
     this.camY = wy - this.viewMapH / 2;
     this.clampCam();
@@ -2172,6 +2187,7 @@ export class SandFrontGame {
   panBy(dx, dy) {
     this.camFollow = false;
     this.camTrack = null;
+    this.camFocusUnit = null;
     this.camX += dx;
     this.camY += dy;
     this.clampCam();
@@ -2199,9 +2215,71 @@ export class SandFrontGame {
     return worldToCell(w.x, w.y);
   }
 
-  /** Soft camera follow／raid track */
+  /**
+   * Clear the currently focused unit (e.g. click on empty ground).
+   */
+  clearCamFocus() {
+    this.camFocusUnit = null;
+    this.camFollow = true;
+  }
+
+  /**
+   * Find the nearest visible own unit near a world position, within a click radius.
+   * @param {number} wx world x
+   * @param {number} wy world y
+   * @param {number} radius click tolerance
+   * @returns {Unit | null}
+   */
+  unitAtWorldPos(wx, wy, radius = CELL * 0.5) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const u of this.units) {
+      if (u.side !== this.you || u.hp <= 0) continue;
+      if (!this.isWorldRevealed(u.x, u.y)) continue;
+      const d = Math.hypot(u.x - wx, u.y - wy);
+      if (d < radius && d < bestDist) {
+        bestDist = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Select a unit to track with the camera. Works in both manual and hosted modes.
+   * @param {Side} side
+   * @param {number} id
+   */
+  selectUnit(side, id) {
+    const u = this.units.find((x) => x.id === id && x.side === side && x.hp > 0);
+    if (u) {
+      this.camFocusUnit = u;
+      this.camFollow = false;
+      this.camTrack = null;
+      return true;
+    }
+    return false;
+  }
+
+  /** Soft camera follow／raid track／unit focus */
   _tickCamera(dt) {
     if (this.status !== "playing") return;
+
+    // Following a selected unit
+    if (this.camFocusUnit) {
+      const u = this.camFocusUnit;
+      if (u.hp <= 0 || !this.units.includes(u)) {
+        this.camFocusUnit = null;
+        this.camFollow = true;
+        return;
+      }
+      const tx = u.x - this.viewW / 2;
+      const ty = u.y - this.viewMapH / 2;
+      this.camX += (tx - this.camX) * 0.15;
+      this.camY += (ty - this.camY) * 0.15;
+      this.clampCam();
+      return;
+    }
 
     if (this.camTrack) {
       this.camTrack.t -= dt;
@@ -3186,6 +3264,7 @@ export class SandFrontGame {
       moveAnchorT: 0,
       guardFails: [],
       guardPickN: 0,
+      lastFireT: 0,
     };
     this.units.push(u);
     if (!air) this._emitDust(sx, sy, 4);
@@ -3197,6 +3276,7 @@ export class SandFrontGame {
    */
   tick(dt) {
     this.events = [];
+    if (this.status === "playing" && !this.paused) this.playTime += dt;
     if (this.status !== "playing" || this.paused) return this.events;
 
     this.time += dt;
@@ -3534,28 +3614,46 @@ export class SandFrontGame {
       if (!isYouHosted && !isCpu) continue;
 
       const p = f.personality;
+      const brain = f.brain;
       const hungry = !!this._aiNextLogisticsNeed(f.id);
+      // Adaptive personality: after 5 minutes, rusher that keeps failing shifts
+      // toward turtle; turtle that's ahead shifts toward rusher aggression.
+      let effectiveP = p;
+      if (this.playTime > 300) {
+        if (brain.adaptiveShiftT > 0) {
+          brain.adaptiveShiftT -= dt;
+          effectiveP = brain.adaptiveShift ? "turtle" : "rusher";
+        } else {
+          if (p === "rusher" && (brain.consecFails >= 3 || f.spice < 30)) {
+            brain.adaptiveShift = true;
+            brain.adaptiveShiftT = 30; // 2 cycles (~2x 15s build tick)
+          } else if (p === "turtle" && f.successScore >= 120 && f.spice >= 50) {
+            brain.adaptiveShift = false;
+            brain.adaptiveShiftT = 30;
+          }
+        }
+      }
       // While the base still wants buildings, tick build more often and raid less.
       const buildBase = hungry
-        ? p === "turtle"
+        ? effectiveP === "turtle"
           ? 2.6
-          : p === "rusher"
+          : effectiveP === "rusher"
             ? 3.4
             : 3.0
-        : p === "turtle"
+        : effectiveP === "turtle"
           ? 3.8
-          : p === "rusher"
+          : effectiveP === "rusher"
             ? 5.2
             : 4.2;
       const raidBase = hungry
-        ? p === "turtle"
+        ? effectiveP === "turtle"
           ? 16
-          : p === "rusher"
+          : effectiveP === "rusher"
             ? 11
             : 13
-        : p === "turtle"
+        : effectiveP === "turtle"
           ? 12
-          : p === "rusher"
+          : effectiveP === "rusher"
             ? 6.5
             : 9;
       const hostMulB = isYouHosted ? 0.55 : 1;
@@ -3578,14 +3676,32 @@ export class SandFrontGame {
    * @param {Side} side
    * @returns {boolean}
    */
-  _cmdBaseThreatened(side) {
+  /**
+   * Whether the base is threatened, with hysteresis: threat must persist for
+   * 2+ seconds before returning true (entering defend), and stays true for
+   * 3 seconds after threat clears (staying in defend).
+   * @param {Side} side
+   * @param {number} [dt]
+   * @returns {boolean}
+   */
+  _cmdBaseThreatened(side, dt = 0) {
     const home = this._homePoint(side);
     const f = this.factions[side];
+    const brain = f?.brain;
     const rad = f?.personality === "turtle" ? 260 : f?.personality === "rusher" ? 180 : 220;
-    return this.units.some((u) => {
-      if (u.side === side || u.hp <= 0) return false;
-      return Math.hypot(u.x - home.x, u.y - home.y) < rad;
-    });
+    const now = this.units.some(
+      (u) => u.side !== side && u.hp > 0 && Math.hypot(u.x - home.x, u.y - home.y) < rad,
+    );
+    if (!brain) return now;
+    if (now) {
+      brain.defendHoldT += dt;
+    } else {
+      brain.defendHoldT = Math.max(0, brain.defendHoldT - dt);
+    }
+    // Enter defend after 2s of sustained threat; exit only after 3s of no threat.
+    if (now && brain.defendHoldT < 2) return false;
+    if (!now && brain.defendHoldT > 0 && brain.defendHoldT < 3) return true;
+    return now;
   }
 
   /**
@@ -3609,6 +3725,27 @@ export class SandFrontGame {
   }
 
   /**
+   * Estimate the combined DPS of the side's dispatched strike wave.
+   * Each assault unit = 8 dmg per shot, air = 7, intercept = 9, scout = 4.
+   * Approximate fire cycle at ~0.6s, so dps ≈ dmg * 1.6 / count.
+   * @param {Side} side
+   * @param {CommandBrain | null} [brain]
+   * @returns {number}
+   */
+  _cmdWaveDps(side, brain) {
+    const waveIds = brain?.waveIds ?? [];
+    if (!waveIds.length) {
+      // Fall back to all live dispatched units if brain waveIds is empty.
+      return this.units
+        .filter((u) => u.side === side && u.hp > 0 && u.dispatched)
+        .reduce((sum, u) => sum + u.dmg * 1.6, 0);
+    }
+    return this.units
+      .filter((u) => u.side === side && u.hp > 0 && waveIds.includes(u.id))
+      .reduce((sum, u) => sum + u.dmg * 1.6, 0);
+  }
+
+  /**
    * Best known enemy building for strategic strikes — avoids recent failures,
    * prefers fresh enemy seats, and respects cooldown blacklists.
    * @param {Side} side
@@ -3618,6 +3755,7 @@ export class SandFrontGame {
     const f = this.factions[side];
     const brain = f?.brain;
     const home = this._homePoint(side);
+    const waveDps = this._cmdWaveDps(side, brain);
     /** @type {Building | null} */
     let best = null;
     let bestScore = Infinity;
@@ -3636,7 +3774,12 @@ export class SandFrontGame {
         value *= 1.35;
       }
       const def = this._cmdObjectiveDefense(b);
-      value /= 1 + def * 0.12;
+      // Scale defense penalty by wave DPS: small waves should avoid turret nests,
+      // large waves can take on defended targets.
+      value /= 1 + def * (0.12 + 0.12 / Math.max(1, waveDps));
+      // Vulnerable target bonus: nearly-dead buildings are worth finishing first.
+      const hpRatio = b.hp / b.maxHp;
+      if (hpRatio < 0.4) value *= 1.3;
       const score = this._threatScore(d, value) + fails * 8 + def * 2.5;
       if (score < bestScore) {
         bestScore = score;
@@ -3679,6 +3822,9 @@ export class SandFrontGame {
       if (!cell || this.isGroundBlocked(cell.col, cell.row)) continue;
       const c = cellCenter(cell.col, cell.row);
       if (this.worldBlocked(c.x, c.y, TANK_R)) continue;
+      // Validate pathability: sample intermediate cells between HQ and the flank point
+      // to ensure the chosen approach isn't a cliff/rock barrier.
+      if (!this._approachPathable(home.x, home.y, c.x, c.y, nx, ny, px, py, s)) continue;
       picked = { x: c.x, y: c.y };
     }
     if (!picked) {
@@ -3689,6 +3835,33 @@ export class SandFrontGame {
     brain.approachX = picked.x;
     brain.approachY = picked.y;
     brain.approachActive = true;
+  }
+
+  /**
+   * Quick pathability check along the approach vector. Sample 3-4 intermediate
+   * points between home and the flank point; reject if any lands on blocked ground.
+   * @param {number} hx
+   * @param {number} hy
+   * @param {number} fx
+   * @param {number} fy
+   * @param {number} nx along-axis x
+   * @param {number} ny along-axis y
+   * @param {number} px perpendicular x
+   * @param {number} py perpendicular y
+   * @param {number} sign flank direction
+   * @returns {boolean}
+   */
+  _approachPathable(hx, hy, fx, fy, nx, ny, px, py, sign) {
+    for (let i = 1; i <= 4; i++) {
+      const t = i / 5;
+      const x = hx + (fx - hx) * t;
+      const y = hy + (fy - hy) * t;
+      const cell = worldToCell(x, y);
+      if (!cell) return false;
+      const c = cellCenter(cell.col, cell.row);
+      if (this.worldBlocked(c.x, c.y, TANK_R)) return false;
+    }
+    return true;
   }
 
   /**
@@ -4068,7 +4241,7 @@ export class SandFrontGame {
     );
     this._cmdEvaluateStrikeOutcome(side);
 
-    const threat = this._cmdBaseThreatened(side);
+    const threat = this._cmdBaseThreatened(side, dt);
     const obj = this._cmdPickObjective(side);
     if (obj) brain.objectiveId = obj.id;
     else brain.objectiveId = null;
@@ -4280,6 +4453,38 @@ export class SandFrontGame {
     const f = this.factions[side];
     const brain = f?.brain;
     if (!brain) return;
+
+    // Coordinated group retarget: if any wave member spots a high-value target
+    // (HQ or barracks) much closer than the current objective, and the wave is
+    // still at least half strength, retarget the whole wave to the new target.
+    if (obj && brain.objectiveId != null) {
+      const waveUnits = this.units.filter(
+        (u) => u.side === side && u.hp > 0 && u.dispatched && u.directive?.kind === "strike",
+      );
+      if (waveUnits.length > 0) {
+        const orig = this.buildings.find((b) => b.id === brain.objectiveId && b.hp > 0);
+        if (orig) {
+          const origD = Math.hypot(orig.x - waveUnits[0].x, orig.y - waveUnits[0].y);
+          for (const b of this.buildings) {
+            if (b.side === side || b.hp <= 0) continue;
+            if (!this._sideKnowsWorld(side, b.x, b.y)) continue;
+            if (b.kind !== "hq" && b.kind !== "barracks") continue;
+            if (b.id === brain.objectiveId) continue;
+            const d = Math.hypot(b.x - waveUnits[0].x, waveUnits[0].y - b.y);
+            if (d < origD * 0.6 && d < 200) {
+              const strength = waveUnits.filter((u) => u.hp > 0).length;
+              const total = brain.waveIds.length;
+              if (strength / Math.max(1, total) > 0.5) {
+                brain.objectiveId = b.id;
+                obj = b;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
     for (const u of this.units) {
       if (u.side !== side || u.hp <= 0 || !u.dispatched) continue;
       if (u.directive?.kind !== "strike") {
@@ -5231,6 +5436,9 @@ export class SandFrontGame {
 
     // Have buildable slots → facilities first; pads only when cramped.
     if (goal === "defend") {
+      // Economy pressure: if enemy has strong air presence, rush silos first.
+      const enemyAir = this.units.filter((u) => u.side !== side && u.hp > 0 && u.domain === "air").length;
+      if (enemyAir >= 2 && nSilo < 2 && f.spice >= BUILDINGS.silo.cost) return need("silo", "aa-pressure");
       if (nTur < 3 || nTur < nExt + 1) return need("turret", "screen");
       if (nSilo < (p === "turtle" ? 2 : 1) && nTur >= 2) return need("silo", "aa");
       if (nExt < 3) return need("extractor", "eco");
@@ -5242,6 +5450,9 @@ export class SandFrontGame {
     }
     if (goal === "attack") {
       const barTarget = p === "rusher" ? 3 : 2;
+      // Economy pressure: if enemy has strong air presence, rush silos.
+      const enemyAir = this.units.filter((u) => u.side !== side && u.hp > 0 && u.domain === "air").length;
+      if (enemyAir >= 3 && nSilo < 2 && f.spice >= BUILDINGS.silo.cost) return need("silo", "aa-pressure");
       if (nExt < 3) return need("extractor", "eco");
       if (nBar < barTarget) return need("barracks", "army");
       if (spiceRoad) return need("pad", "spice-road");
@@ -5326,8 +5537,16 @@ export class SandFrontGame {
     else if (goal === "explore") intent = explorers < 3 || Math.random() < 0.85 ? "scout" : "assault";
     else {
       intent = this._aiPickIntent(side);
-      if (forming && (intent === "air" || intent === "scout")) intent = "assault";
-      else if (intent === "scout" && Math.random() < 0.65) intent = "assault";
+      // When forming a wave, allow mixed compositions: if the wave already has a ground
+      // unit and the intent is scout, keep it as scout (recon); only force-assault air
+      // when no ground lead is present. This enables combined-arms waves.
+      const hasGround = this._cmdWaveHasIntent(side, "assault");
+      const hasAir = this._cmdWaveHasIntent(side, "air");
+      if (forming && intent === "air" && hasAir) intent = "assault";
+      if (forming && intent === "scout" && hasGround && !hasAir && Math.random() < 0.15) {
+        intent = "air";
+      }
+      if (intent === "scout" && Math.random() < 0.55) intent = "assault";
     }
 
     const cost = this.raidCost(side, intent);
@@ -5486,6 +5705,33 @@ export class SandFrontGame {
   }
 
   /**
+   * Penalty for placing near enemy-reachable unclaimed land (within 4 cells).
+   * Higher penalty = more exposed site.
+   * @param {Side} side
+   * @param {number} c
+   * @param {number} r
+   * @returns {number}
+   */
+  _enemyReachPenalty(side, c, r) {
+    let penalty = 0;
+    for (let dc = -4; dc <= 4; dc++) {
+      for (let dr = -4; dr <= 4; dr++) {
+        if (Math.abs(dc) + Math.abs(dr) > 4) continue;
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nr < 0 || nc >= COLS || nr >= ROWS) continue;
+        const owner = this.ownerAt(nc, nr);
+        // Unclaimed or enemy-owned ground nearby = exposed.
+        if (owner !== side) {
+          const dist = Math.abs(dc) + Math.abs(dr);
+          penalty += (4 - dist) * (owner === -1 ? 1 : 2);
+        }
+      }
+    }
+    return penalty;
+  }
+
+  /**
    * @param {Side} side
    * @param {BuildingKind} kind
    * @param {{ c: number, r: number }[]} cells
@@ -5510,6 +5756,10 @@ export class SandFrontGame {
         const bs =
           this.isSpiceCell(b.c, b.r) && this._sideKnowsCell(side, b.c, b.r) ? 0 : 1;
         if (as !== bs) return as - bs;
+        // Penalize extractors near enemy-reachable unclaimed land (easy raid bait).
+        const pa = this._enemyReachPenalty(side, a.c, a.r);
+        const pb = this._enemyReachPenalty(side, b.c, b.r);
+        if (pa !== pb) return pa - pb;
         // Prefer extractors on compact land (less corridor tip)
         return this._ownedOrthoCount(side, b.c, b.r) - this._ownedOrthoCount(side, a.c, a.r);
       }
@@ -5632,29 +5882,85 @@ export class SandFrontGame {
    */
   _aiPickIntent(side) {
     const f = this.factions[side];
+    const brain = f?.brain;
     const foeUnits = this.units.filter((u) => u.side !== side && u.hp > 0).length;
     const foeAir = this.units.filter((u) => u.side !== side && u.domain === "air").length;
+    const foeGround = foeUnits - foeAir;
     const p = f.personality;
-    if (foeAir >= 2 && Math.random() < 0.4) {
+    // Scout pressure: if we lack vision and the enemy has expanded, force a scout.
+    const ownScouts = this.units.filter((u) => u.side === side && u.hp > 0 && u.intent === "scout").length;
+    const enemyPads = this.buildings.filter((b) => b.side !== side && b.kind === "pad").length;
+    const ownPads = this.buildings.filter((b) => b.side === side && b.kind === "pad").length;
+    if (ownScouts < 2 && enemyPads >= 3 && ownPads >= 2 && Math.random() < 0.7) {
+      return /** @type {RaidIntent} */ ("scout");
+    }
+    // Known enemy silo count — air threat triggers silo production.
+    const knownEnemySilos = this.buildings.filter(
+      (b) => b.side !== side && b.kind === "silo" && this._sideKnowsWorld(side, b.x, b.y),
+    ).length;
+    if ((foeAir >= 3 || knownEnemySilos >= 2) && Math.random() < 0.5) {
       return /** @type {RaidIntent} */ ("intercept");
     }
+
+    // Wave composition awareness: if forming a wave that already has a unit type represented,
+    // bias toward a complementary type for combined-arms (max 1 air unit per wave).
+    if (this._cmdWaveHasIntent(side, "air")) {
+      // Wave already has air cover — go ground.
+      if (Math.random() < 0.2) return /** @type {RaidIntent} */ ("scout");
+      return /** @type {RaidIntent} */ ("assault");
+    }
+    if (this._cmdWaveHasIntent(side, "assault")) {
+      // Wave already has a ground lead — add air support if the enemy is turtled.
+      const knownAirBld = this.buildings.filter(
+        (b) => b.side !== side && b.kind === "silo" && this._sideKnowsWorld(side, b.x, b.y),
+      ).length;
+      if (knownAirBld > 0 && Math.random() < 0.5) {
+        return /** @type {RaidIntent} */ ("air");
+      }
+    }
+
+    // Check for ongoing nearby fights — intercept to reinforce if we have nearby units.
+    const nearbyFoes = this.units.filter(
+      (u) => u.side !== side && u.hp > 0 && u.side >= 0 && this._sideSeesNow(side, u.x, u.y),
+    );
+    const nearbyOwn = this.units.filter(
+      (u) => u.side === side && u.hp > 0 && this._sideSeesNow(u.side, u.x, u.y),
+    );
+    if (nearbyFoes.length > 0 && nearbyOwn.length >= nearbyFoes.length && Math.random() < 0.6) {
+      return /** @type {RaidIntent} */ ("intercept");
+    }
+
     if (p === "turtle") {
-      if (foeUnits >= 3) return /** @type {RaidIntent} */ ("intercept");
-      if (Math.random() < 0.2) return /** @type {RaidIntent} */ ("air");
-      return Math.random() < 0.3
+      if (foeGround >= 3) return /** @type {RaidIntent} */ ("intercept");
+      if (Math.random() < 0.25) return /** @type {RaidIntent} */ ("air");
+      return Math.random() < 0.25
         ? /** @type {RaidIntent} */ ("scout")
         : /** @type {RaidIntent} */ ("assault");
     }
     if (p === "rusher") {
+      // Rushers commit harder early: more assault, still mixed with air.
       const r = Math.random();
-      if (r < 0.35) return /** @type {RaidIntent} */ ("air");
+      if (r < 0.4) return /** @type {RaidIntent} */ ("air");
       if (r < 0.8) return /** @type {RaidIntent} */ ("assault");
       return /** @type {RaidIntent} */ ("intercept");
     }
-    if (foeUnits >= 4) return /** @type {RaidIntent} */ ("intercept");
-    if (Math.random() < 0.22) return /** @type {RaidIntent} */ ("air");
+    if (foeGround >= 4) return /** @type {RaidIntent} */ ("intercept");
+    if (Math.random() < 0.25) return /** @type {RaidIntent} */ ("air");
     if (Math.random() < 0.2) return /** @type {RaidIntent} */ ("scout");
     return /** @type {RaidIntent} */ ("assault");
+  }
+
+  /**
+   * Check if the current muster pool for a side contains a unit with the given intent.
+   * Used for mixed wave composition.
+   * @param {Side} side
+   * @param {RaidIntent} intent
+   * @returns {boolean}
+   */
+  _cmdWaveHasIntent(side, intent) {
+    return this.units.some(
+      (u) => u.side === side && u.hp > 0 && u.intent === intent && !u.dispatched,
+    );
   }
 
   /**
@@ -5663,6 +5969,41 @@ export class SandFrontGame {
   /** @deprecated use _cmdTryProduce */
   _aiTryRaid(side) {
     this._cmdTryProduce(side);
+  }
+
+  /**
+   * Whether a unit is currently being targeted by a sibling turret/silo of the same side.
+   * Siblings with a non-zero aim (actively tracking) or a recent shot count as engaged.
+   * @param {Side} side
+   * @param {number} unitId
+   * @returns {boolean}
+   */
+  _unitEngagedBySibling(side, unitId) {
+    for (const b of this.buildings) {
+      if (b.side !== side) continue;
+      if (b.kind !== "turret" && b.kind !== "silo") continue;
+      if (!this.isBuilt(b)) continue;
+      // Turrets track via aim toward target position; check if any sibling shot
+      // recently at this unit by checking the shot list for active projectiles.
+      for (const s of this.shots) {
+        if (s.side === side && s.targetId === unitId && s.life > 0) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether an enemy unit is near any own (alive) unit, for intercept help.
+   * @param {Unit} foe
+   * @param {Side} ownSide
+   * @returns {boolean}
+   */
+  _unitNearAlly(foe, ownSide) {
+    for (const u of this.units) {
+      if (u.side !== ownSide || u.hp <= 0) continue;
+      if (Math.hypot(u.x - foe.x, u.y - foe.y) < 140) return true;
+    }
+    return false;
   }
 
   /** @param {number} dt */
@@ -5682,12 +6023,25 @@ export class SandFrontGame {
         if (!this._sideSeesNow(b.side, u.x, u.y)) continue;
         const d = Math.hypot(u.x - b.x, u.y - b.y);
         if (d < bestD) {
-          bestD = d;
-          best = u;
+          // Spread fire: if this target is already being shot by a sibling turret/silo
+          // that is on cooldown, deprioritize it unless it's notably closer.
+          const engagedBySibling = this._unitEngagedBySibling(b.side, u.id);
+          const effectiveD = engagedBySibling ? d + 48 : d;
+          if (effectiveD < bestD) {
+            bestD = effectiveD;
+            best = u;
+          }
         }
       }
       if (best) {
-        const want = Math.atan2(best.y - b.y, best.x - b.x);
+        // Predictive aim: lead the target using its recent velocity.
+        const vx = (best.x - best.prevX) / dt;
+        const vy = (best.y - best.prevY) / dt;
+        const speed = 280; // turret shot speed
+        const leadT = Math.hypot(best.x - b.x, best.y - b.y) / speed;
+        const aimX = best.x + vx * leadT;
+        const aimY = best.y + vy * leadT;
+        const want = Math.atan2(aimY - b.y, aimX - b.x);
         b.aim = turnToward(b.aim, want, dt * 5.5);
       } else {
         b.aim += dt * 0.35;
@@ -5710,8 +6064,21 @@ export class SandFrontGame {
       b.cool -= dt;
       const tgt = this._siloPickTarget(b);
       if (tgt) {
-        const want = Math.atan2(tgt.y - b.y, tgt.x - b.x);
-        b.aim = turnToward(b.aim, want, dt * 7);
+        // Predictive aim: lead aircraft targets using their recent velocity.
+        const tu = this.units.find((u) => u.id === tgt.id);
+        if (tu) {
+          const vx = (tu.x - tu.prevX) / dt;
+          const vy = (tu.y - tu.prevY) / dt;
+          const speed = 220; // missile speed
+          const leadT = Math.hypot(tgt.x - b.x, tgt.y - b.y) / speed;
+          const aimX = tgt.x + vx * leadT;
+          const aimY = tgt.y + vy * leadT;
+          const want = Math.atan2(aimY - b.y, aimX - b.x);
+          b.aim = turnToward(b.aim, want, dt * 7);
+        } else {
+          const want = Math.atan2(tgt.y - b.y, tgt.x - b.x);
+          b.aim = turnToward(b.aim, want, dt * 7);
+        }
       } else {
         b.aim += dt * 0.25;
       }
@@ -5786,8 +6153,10 @@ export class SandFrontGame {
       if (d < SILO_MIN_RANGE || d > SILO_MAX_RANGE) continue;
       const value = this._strategicValue("silo", "unit", null, u);
       const score = this._threatScore(d, value);
-      if (best == null || score < best.score) {
-        best = { x: u.x, y: u.y, id: u.id, kind: "unit", score };
+      // Spread fire: deprioritize air targets already engaged by a sibling building.
+      const pen = this._unitEngagedBySibling(silo.side, u.id) ? 18 : 0;
+      if (best == null || score + pen < best.score) {
+        best = { x: u.x, y: u.y, id: u.id, kind: "unit", score: score + pen };
       }
     }
     return best ? { x: best.x, y: best.y, id: best.id, kind: best.kind } : null;
@@ -6249,6 +6618,7 @@ export class SandFrontGame {
     for (const u of this.units) {
       if (u.hp <= 0) continue;
       u.cool -= dt;
+      u.lastFireT += dt;
       if (u.flash > 0) u.flash -= dt;
       if (u.muzzle > 0) u.muzzle -= dt;
       u.dustT -= dt;
@@ -6395,6 +6765,7 @@ export class SandFrontGame {
           const py = Math.cos(u.aim) * 4;
           this._fireShot(mx + px, my + py, fireTgt.x, fireTgt.y, u.side, u.dmg * 0.55, color, "air");
           this._fireShot(mx - px, my - py, fireTgt.x, fireTgt.y, u.side, u.dmg * 0.55, color, "air");
+          u.lastFireT = 0;
           this.events.push({ type: "shoot", source: "air" });
         } else {
           u.cool = 0.48 + Math.random() * 0.25;
@@ -6403,6 +6774,7 @@ export class SandFrontGame {
           const mx = u.x + Math.cos(u.aim) * 9;
           const my = u.y + Math.sin(u.aim) * 9;
           this._fireShot(mx, my, fireTgt.x, fireTgt.y, u.side, u.dmg, color, "unit");
+          u.lastFireT = 0;
           this.events.push({ type: "shoot", source: "unit" });
         }
       }
@@ -6524,6 +6896,17 @@ export class SandFrontGame {
     const cur = this._resolveTarget(u);
     if (cur && u.retargetT > 0) return;
 
+    // Adaptive switch ratio: units that haven't fired in a while become more
+    // switchy (ratio > 1) so they react to closer threats instead of blindly
+    // marching toward a distant objective. Scouts are extra agile.
+    const noFireFor = u.lastFireT ?? 0;
+    let switchRatio = RETARGET_SWITCH_RATIO;
+    if (u.intent === "scout") switchRatio = 0.6;
+    if (noFireFor > 10) {
+      switchRatio = Math.min(1.3, 0.82 + noFireFor * 0.05);
+      if (u.intent === "scout") switchRatio = Math.min(1.0, 0.6 + noFireFor * 0.04);
+    }
+
     let best = null;
     let bestScore = Infinity;
     /** @type {'unit'|'building'|null} */
@@ -6547,6 +6930,11 @@ export class SandFrontGame {
       let value = this._strategicValue(u.intent, "unit", null, o);
       // Standby auto-defend: prefer nearby threats (leash clears far ones).
       if (standby) value *= 1.15;
+      // Threat proximity: enemies within weapon range get a priority bump so
+      // units don't walk past a shooter to chase a distant building.
+      if (d <= u.range) value *= 1.5;
+      // Intercept: bonus to enemies near own units (help allies in combat).
+      if (u.intent === "intercept" && d < 160 && this._unitNearAlly(o, u.side)) value *= 1.25;
       const s = this._threatScore(d, value);
       if (cur && u.targetKind === "unit" && o.id === u.targetId) curScore = s;
       if (s < bestScore) {
@@ -6586,12 +6974,16 @@ export class SandFrontGame {
       cur &&
       curScore < Infinity &&
       !(best.id === u.targetId && kind === u.targetKind) &&
-      bestScore > curScore * RETARGET_SWITCH_RATIO
+      bestScore > curScore * switchRatio
     ) {
       u.retargetT = RETARGET_INTERVAL;
       return;
     }
 
+    // Reset no-fire timer only when switching to a different target.
+    if (!cur || best.id !== u.targetId || kind !== u.targetKind) {
+      u.lastFireT = 0;
+    }
     u.targetId = best.id;
     u.targetKind = kind;
     u.retargetT = RETARGET_INTERVAL;
@@ -7002,6 +7394,10 @@ export class SandFrontGame {
     if (u.hp <= 0) {
       this._boom(u.x, u.y, 16, "blast");
       if (from === this.you) this.score += 12;
+      if (from !== u.side && from !== this.you) {
+        const ff = this.factions[from];
+        if (ff) ff.successScore += 12;
+      }
       this.events.push({ type: "explode", scale: "unit" });
     }
   }
@@ -7022,6 +7418,9 @@ export class SandFrontGame {
       if (from === this.you) {
         this.score += b.kind === "hq" ? 120 : isPad ? 10 : 25;
         this.factions[this.you].spice += b.kind === "hq" ? 20 : isPad ? 3 : 8;
+      } else if (from !== b.side) {
+        const ff = this.factions[from];
+        if (ff) ff.successScore += b.kind === "hq" ? 120 : isPad ? 10 : 25;
       }
       const victim = this.factions[b.side]?.name ?? "敵方";
       const kind = b.kind;
