@@ -52,7 +52,6 @@ export const ZONE = 8;
  * @typedef {'ground'|'air'} UnitDomain
  * @typedef {'rock'|'mesa'|'crater'} ObstacleKind
  * @typedef {'turtle'|'rusher'|'balanced'} AiPersonality
- * @typedef {'explore'|'attack'|'defend'} PlayerGoal
  * @typedef {'scout'|'muster'|'strike'|'defend'|'recover'} CmdStance
  * @typedef {'rally'|'strike'|'guard'|'scout'} UnitDirectiveKind
  * @typedef {number} Side
@@ -235,13 +234,6 @@ const RETARGET_SWITCH_RATIO = 0.82;
 /** Softens pure nearest-target bias in score = (d + k) / value. */
 const TARGET_DIST_BIAS = 40;
 
-/** Human strategic goal labels (UI). */
-export const PLAYER_GOALS = {
-  explore: { name: "探索", short: "探", blurb: "開霧賺香料；找斑／敵營有賞金" },
-  attack: { name: "攻擊", short: "攻", blurb: "調度待命部隊分波出擊已知目標" },
-  defend: { name: "防守", short: "守", blurb: "部隊收回基地周邊防衛" },
-};
-
 /** Explore rewards — shared by human＆AI (same spice／intel economy). */
 const FOG_SPICE_PER_CELL = 0.32;
 const FOG_SPICE_CAP = 52;
@@ -327,7 +319,7 @@ export const SILO_MAX_RANGE = 150;
 /** @type {Record<RaidIntent, { name: string, short: string, blurb: string, produceTime: number }>} */
 export const RAID_INTENTS = {
   assault: { name: "襲營", short: "襲", blurb: "單輛坦克；指揮部旁生產", produceTime: 3.6 },
-  intercept: { name: "攔截", short: "攔", blurb: "單輛攔截；指揮部旁生產", produceTime: 3.6 },
+  intercept: { name: "攔截", short: "攔", blurb: "單輛高傷坦克；指揮部旁生產", produceTime: 3.6 },
   scout: { name: "偵查", short: "偵", blurb: "單輛探路；指揮部旁生產", produceTime: 2.8 },
   air: { name: "空襲", short: "空", blurb: "單架飛行；指揮部旁生產", produceTime: 4.8 },
 };
@@ -433,9 +425,6 @@ export class SandFrontGame {
     this.playTime = 0;
     /** 託管：seat 0 建設／出擊交由 AI */
     this.hosted = false;
-    /** Human strategic goal — command brain respects this when not hosted */
-    /** @type {PlayerGoal} */
-    this.playerGoal = "attack";
     /** @type {BuildingKind} */
     this.buildPick = "turret";
     /** @type {RaidIntent} */
@@ -552,26 +541,6 @@ export class SandFrontGame {
     this.raidIntent = intent;
     const meta = RAID_INTENTS[intent];
     this.message = `生產車種：${meta.name}（${meta.blurb}）`;
-  }
-
-  /**
-   * Human strategic goal (explore／attack／defend). Command brain executes it.
-   * @param {PlayerGoal} goal
-   */
-  setPlayerGoal(goal) {
-    if (!PLAYER_GOALS[goal]) return;
-    const prev = this.playerGoal;
-    this.playerGoal = goal;
-    const meta = PLAYER_GOALS[goal];
-    this.message = `戰略目標：${meta.name}（${meta.blurb}）`;
-    if (this.status === "playing") {
-      const f = this.factions[this.you];
-      if (f?.alive && f.brain) {
-        // Player retask: HQ may reassign everyone (including fielded sorties).
-        if (prev !== goal) this._cmdRecallSide(this.you);
-        this._cmdApplyPlayerGoal(this.you, prev !== goal);
-      }
-    }
   }
 
   /**
@@ -1967,7 +1936,6 @@ export class SandFrontGame {
     const n = this.playerCount;
     const hosted = this.hosted;
     const intent = this.raidIntent;
-    const goal = this.playerGoal;
     this.status = "ready";
     this.message = "選人數後開戰；指揮部被毀即出局";
     this.score = 0;
@@ -1977,7 +1945,6 @@ export class SandFrontGame {
     this.playTime = 0;
     this.buildPick = "turret";
     this.raidIntent = intent;
-    this.playerGoal = goal;
     this.buildings = [];
     this.units = [];
     this.shots = [];
@@ -2020,11 +1987,9 @@ export class SandFrontGame {
     const n = this.playerCount;
     const hosted = this.hosted;
     const intent = this.raidIntent;
-    const goal = this.playerGoal;
     this.reset();
     this.hosted = hosted;
     this.raidIntent = intent;
-    this.playerGoal = goal;
     this._placeRandomZones(n);
     this._syncClaimsFromZones();
     this._placeObstacles();
@@ -2063,7 +2028,6 @@ export class SandFrontGame {
       brain.stanceT = 0;
       brain.waveIds = [];
     }
-    if (!this.hosted) this._cmdApplyPlayerGoal(this.you);
     this.centerOnSide(this.you);
     this.camFollow = true;
   }
@@ -4155,15 +4119,13 @@ export class SandFrontGame {
 
   /**
    * Unified strategy for logistics＋combat.
-   * Human seat always uses playerGoal (even when logistics is hosted).
-   * CPU derives from command stance.
+   * Both human＆AI derive goal from command stance (no player strategy button).
    * @param {Side} side
-   * @returns {PlayerGoal}
+   * @returns {"attack"|"defend"|"explore"}
    */
   _cmdStrategyGoal(side) {
     const f = this.factions[side];
     if (!f) return "attack";
-    if (f.human) return this.playerGoal;
     const s = f.brain?.stance;
     if (s === "defend") return "defend";
     // recover = inter-wave park, not explore (that made 整補 look aimless).
@@ -4206,25 +4168,6 @@ export class SandFrontGame {
   }
 
   /**
-   * Re-enter stance from current playerGoal (human seat, incl. hosted logistics).
-   * @param {Side} side
-   * @param {boolean} [force] player just changed goal — retask even if stance matches
-   */
-  _cmdApplyPlayerGoal(side, force = false) {
-    if (this._cmdBaseThreatened(side) && this.playerGoal !== "defend") {
-      this._cmdSetStance(side, "defend", force);
-      return;
-    }
-    if (this.playerGoal === "defend") this._cmdSetStance(side, "defend", force);
-    else if (this.playerGoal === "explore") this._cmdSetStance(side, "scout", force);
-    else {
-      // Attack waves need a known objective — scout for intel first.
-      const obj = this._cmdPickObjective(side);
-      this._cmdSetStance(side, obj ? "muster" : "scout", force);
-    }
-  }
-
-  /**
    * @param {Side} side
    * @param {number} dt
    */
@@ -4249,33 +4192,25 @@ export class SandFrontGame {
     // Dispatched sorties keep marching — refresh target, keep flank approach.
     this._cmdRefreshDispatched(side, obj);
 
-    // Human seat: strategic goal is always player-directed (hosted only automates logistics).
-    const playerDirected = f.human;
-    const wantAttack =
-      (playerDirected ? this.playerGoal === "attack" : true) &&
-      this._cmdStrategyGoal(side) !== "defend";
+    // Both human＆AI derive goal from stance — no player strategy button.
+    const wantAttack = this._cmdStrategyGoal(side) !== "defend";
 
-    // Emergency defend (does not change playerGoal)
+    // Emergency defend
     if (threat && brain.stance !== "defend") {
       this._cmdSetStance(side, "defend");
     } else if (!threat && brain.stance === "defend") {
-      if (playerDirected) {
-        if (this.playerGoal === "defend") {
-          /* stay */
-        } else if (this.playerGoal === "explore") this._cmdSetStance(side, "scout");
-        else this._cmdSetStance(side, obj && brain.reassessT <= 0 ? "muster" : "scout");
-      } else if (f.personality === "turtle" && Math.random() < 0.02) {
+      if (f.personality === "turtle" && Math.random() < 0.02) {
         /* linger */
       } else {
         this._cmdSetStance(side, obj && brain.reassessT <= 0 ? "muster" : "scout");
       }
     }
 
-    if (playerDirected && brain.stance !== "defend") {
-      if (this.playerGoal === "defend") this._cmdSetStance(side, "defend");
-      else if (this.playerGoal === "explore" && brain.stance !== "scout" && brain.stance !== "recover") {
+    if (brain.stance !== "defend") {
+      const goal = this._cmdStrategyGoal(side);
+      if (goal === "explore" && brain.stance !== "scout" && brain.stance !== "recover") {
         this._cmdSetStance(side, "scout");
-      } else if (this.playerGoal === "attack") {
+      } else if (goal === "attack") {
         if (!obj && (brain.stance === "muster" || brain.stance === "strike")) {
           this._cmdSetStance(side, "scout");
         } else if (brain.reassessT > 0 && brain.stance !== "scout" && brain.stance !== "recover") {
@@ -4291,7 +4226,7 @@ export class SandFrontGame {
       }
     }
 
-    if (!playerDirected && brain.stance !== "defend") {
+    if (brain.stance !== "defend") {
       if (!obj && (brain.stance === "muster" || brain.stance === "strike")) {
         this._cmdSetStance(side, "scout");
       } else if (brain.reassessT > 0 && brain.stance !== "scout") {
@@ -5652,7 +5587,7 @@ export class SandFrontGame {
    * @param {number} row
    * @param {Building} hq
    * @param {{ x: number, y: number }} bias
-   * @param {PlayerGoal} goal
+   * @param {{"attack"|"defend"|"explore"}} goal
    */
   _aiScorePadCell(side, col, row, hq, bias, goal) {
     const links = this._ownedOrthoCount(side, col, row);
@@ -5899,7 +5834,7 @@ export class SandFrontGame {
       (b) => b.side !== side && b.kind === "silo" && this._sideKnowsWorld(side, b.x, b.y),
     ).length;
     if ((foeAir >= 3 || knownEnemySilos >= 2) && Math.random() < 0.5) {
-      return /** @type {RaidIntent} */ ("intercept");
+      return /** @type {RaidIntent} */ ("assault");
     }
 
     // Wave composition awareness: if forming a wave that already has a unit type represented,
@@ -6112,7 +6047,7 @@ export class SandFrontGame {
       else if (type === "building" && bKind === "pad") v *= 0.28;
       else if (type === "unit") v *= 0.5;
     } else if (intent === "intercept") {
-      if (type === "unit") v *= foe?.domain === "air" ? 1.85 : 1.55;
+      if (type === "unit") v *= 1.55;
       else if (bKind === "pad") v *= 0.2;
       else if (bKind === "hq") v *= 0.65;
       else v *= 0.45;
@@ -6391,6 +6326,8 @@ export class SandFrontGame {
     let bestD = maxR;
     for (const o of this.units) {
       if (o.side === u.side || o.hp <= 0) continue;
+      // Ground tanks cannot engage aircraft.
+      if (u.domain !== "air" && o.domain === "air") continue;
       if (!this._sideSeesNow(u.side, o.x, o.y)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
       if (d < bestD) {
@@ -6923,6 +6860,8 @@ export class SandFrontGame {
     // Units: live contact only. Buildings: sticky intel (scouted) OK.
     for (const o of this.units) {
       if (o.side === u.side || o.hp <= 0) continue;
+      // Ground tanks cannot engage aircraft.
+      if (u.domain !== "air" && o.domain === "air") continue;
       if (!this._sideSeesNow(u.side, o.x, o.y)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
       // Explore: only engage contacts near the flight／march path.

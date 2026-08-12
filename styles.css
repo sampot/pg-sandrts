@@ -341,16 +341,11 @@ main {
 }
 
 .dock-builds,
-.dock-goals,
 .dock-intents,
 .dock-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.3rem;
-}
-
-.dock-goals .fab.chip.is-active {
-  outline: 2px solid color-mix(in srgb, var(--accent, #c4a35a) 70%, transparent);
 }
 
 /* Dim while interacting with map */
@@ -451,6 +446,16 @@ main {
   font-weight: 600;
 }
 
+/* Tile-based canvas icons rendered from in-game sprites */
+.fab .ico-tile {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
 .fab:disabled {
   opacity: 0.35;
   cursor: not-allowed;
@@ -472,7 +477,6 @@ main {
   }
 
   .dock-builds,
-  .dock-goals,
   .dock-intents,
   .dock-actions {
     flex: 0 1 auto;

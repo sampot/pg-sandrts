@@ -2,7 +2,6 @@ import { preloadAssets } from "./assets.js";
 import { SandAudio } from "./audio.js";
 import {
   BUILDINGS,
-  PLAYER_GOALS,
   RAID_INTENTS,
   SandFrontGame,
   VIEW_H_MAX,
@@ -11,6 +10,7 @@ import {
   VIEW_W_MIN,
 } from "./game.js";
 import { ICO, iconWithCost } from "./icons.js";
+import { buildingTileIcons, unitTileIcons, refreshTileIcons } from "./tileicons.js";
 import {
   drawBackground,
   drawBanner,
@@ -57,36 +57,26 @@ const buildBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
 const intentBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-intent]")
 );
-const goalBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
-  document.querySelectorAll("[data-goal]")
-);
 const countBtns = /** @type {NodeListOf<HTMLButtonElement>} */ (
   document.querySelectorAll("[data-count]")
 );
 
-/** @type {Record<string, () => string>} */
-const BUILD_ICO = {
-  pad: ICO.pad,
-  turret: ICO.turret,
-  silo: ICO.silo,
-  extractor: ICO.extractor,
-  barracks: ICO.barracks,
-};
+/** @type {Record<string, HTMLImageElement>} */
+const BUILD_TILE_ICO = buildingTileIcons;
+/** @type {Record<string, HTMLImageElement>} */
+const INTENT_TILE_ICO = unitTileIcons;
 
-/** @type {Record<string, () => string>} */
-const INTENT_ICO = {
-  assault: ICO.assault,
-  intercept: ICO.intercept,
-  scout: ICO.scout,
-  air: ICO.air,
-};
-
-/** @type {Record<string, () => string>} */
-const GOAL_ICO = {
-  explore: ICO.explore,
-  attack: ICO.attack,
-  defend: ICO.defend,
-};
+/**
+ * Render an <img> tile icon as an HTML string with an optional cost tag.
+ * @param {HTMLImageElement} img
+ * @param {string|number} [cost]
+ */
+function tileIconWithCost(img, cost) {
+  if (!img) return "";
+  const base = `<img class="ico-tile" src="${img.src}" width="20" height="20" alt="" aria-hidden="true">`;
+  if (cost == null || cost === "") return base;
+  return `${base}<span class="cost">${cost}</span>`;
+}
 
 let lastTs = 0;
 let running = true;
@@ -370,10 +360,10 @@ function syncUi() {
   for (const btn of buildBtns) {
     const kind = /** @type {import('./game.js').BuildingKind} */ (btn.dataset.build);
     const def = BUILDINGS[kind];
-    const ico = BUILD_ICO[kind] || ICO.turret;
+    const ico = BUILD_TILE_ICO[kind] || BUILD_TILE_ICO.turret;
     btn.classList.toggle("is-active", !game.hosted && game.buildPick === kind);
     btn.disabled = !playing || game.hosted;
-    setIconHtml(btn, `b:${kind}:${def.cost}`, iconWithCost(ico(), def.cost));
+    setIconHtml(btn, `b:${kind}:${def.cost}`, tileIconWithCost(ico, def.cost));
     btn.title = `${def.name}（${def.cost}·${def.buildTime}s）· ${def.blurb}`;
     btn.setAttribute("aria-label", `${def.name}，${def.cost} 香料`);
   }
@@ -381,37 +371,21 @@ function syncUi() {
   for (const btn of intentBtns) {
     const intent = /** @type {import('./game.js').RaidIntent} */ (btn.dataset.intent);
     const meta = RAID_INTENTS[intent];
-    const ico = INTENT_ICO[intent] || ICO.assault;
-    setIconHtml(btn, `i:${intent}`, ico());
+    const ico = INTENT_TILE_ICO[intent] || INTENT_TILE_ICO.assault;
+    setIconHtml(btn, `i:${intent}`, tileIconWithCost(ico));
     btn.classList.toggle("is-active", game.raidIntent === intent);
     btn.disabled = !playing || game.hosted;
     btn.title = `${meta.name}· ${meta.blurb}`;
     btn.setAttribute("aria-label", meta.name);
   }
 
-  for (const btn of goalBtns) {
-    const goal = /** @type {import('./game.js').PlayerGoal} */ (btn.dataset.goal);
-    const meta = PLAYER_GOALS[goal];
-    const ico = GOAL_ICO[goal] || ICO.attack;
-    setIconHtml(btn, `g:${goal}`, ico());
-    btn.classList.toggle("is-active", game.playerGoal === goal);
-    // Strategy stays player-directed even while logistics is hosted (TD commander seat).
-    btn.disabled = !playing;
-    btn.title = meta ? `${meta.name}· ${meta.blurb}` : goal;
-    btn.setAttribute("aria-label", meta?.name ?? goal);
-  }
-
   const builds = document.querySelector(".dock-builds");
   const intents = document.querySelector(".dock-intents");
-  const goals = document.querySelector(".dock-goals");
   if (builds instanceof HTMLElement) {
     builds.style.opacity = game.hosted && playing ? "0.35" : "";
   }
   if (intents instanceof HTMLElement) {
     intents.style.opacity = game.hosted && playing ? "0.35" : "";
-  }
-  if (goals instanceof HTMLElement) {
-    goals.style.opacity = "";
   }
 }
 
@@ -833,17 +807,6 @@ for (const btn of intentBtns) {
   });
 }
 
-for (const btn of goalBtns) {
-  btn.addEventListener("click", async () => {
-    await audio.unlock();
-    const goal = /** @type {import('./game.js').PlayerGoal} */ (btn.dataset.goal);
-    game.setPlayerGoal(goal);
-    setStatus(game.message);
-    syncUi();
-    showHudControls();
-  });
-}
-
 for (const btn of countBtns) {
   btn.addEventListener("click", async () => {
     await audio.unlock();
@@ -888,7 +851,17 @@ const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => fitV
 ro?.observe(document.documentElement);
 if (stageEl) ro?.observe(stageEl);
 
-preloadAssets();
+preloadAssets().then(() => {
+  refreshTileIcons();
+  // Invalidate icon keys so buttons re-render with sprite-based icons
+  for (const btn of [...buildBtns]) {
+    delete btn.dataset.icoKey;
+  }
+  for (const btn of [...intentBtns]) {
+    delete btn.dataset.icoKey;
+  }
+  syncUi();
+});
 void audio.preload();
 syncUi();
 setStatus(game.message);
