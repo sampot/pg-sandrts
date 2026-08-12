@@ -177,8 +177,8 @@ function unitTileIcon(intent) {
       ctx.fill();
     }
   } else {
-    const hull = tankHull(0);
-    const barrel = tankBarrel(0);
+    const hull = tankHull(intent);
+    const barrel = tankBarrel(intent);
     if (hull) {
       const scout = intent === "scout";
       const s = scout ? 0.55 : 0.6;
@@ -195,10 +195,80 @@ function unitTileIcon(intent) {
       }
       ctx.restore();
     } else {
-      ctx.fillStyle = hue;
-      ctx.fillRect(cx - 7, cx - 4, 14, 8);
-      ctx.fillStyle = hue;
-      ctx.fillRect(cx - 3, cx - 7, 10, 3);
+      // Fallback — shape varies by intent, neutral color
+      ctx.fillStyle = "#777";
+      ctx.strokeStyle = "#555";
+      ctx.lineWidth = 1;
+      if (intent === "assault") {
+        // Boxy hull with armor plates
+        roundRect(ctx, cx - 8, cx - 6, 16, 12, 1);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#8a8a8a";
+        ctx.fillRect(cx - 7, cx - 5, 4, 10);
+        ctx.fillRect(cx + 3, cx - 5, 4, 10);
+        ctx.fillRect(cx - 3, cx - 4, 6, 8);
+        ctx.fillStyle = "#666";
+        ctx.beginPath();
+        ctx.arc(cx, cx, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (intent === "intercept") {
+        // Angular hull with shield fins
+        ctx.beginPath();
+        ctx.moveTo(cx - 6, cx - 8);
+        ctx.lineTo(cx + 6, cx - 8);
+        ctx.lineTo(cx + 8, cx);
+        ctx.lineTo(cx + 6, cx + 8);
+        ctx.lineTo(cx - 6, cx + 8);
+        ctx.lineTo(cx - 8, cx);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#8a8a8a";
+        ctx.beginPath();
+        ctx.moveTo(cx - 8, cx - 3);
+        ctx.lineTo(cx - 11, cx);
+        ctx.lineTo(cx - 8, cx + 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(cx + 8, cx - 3);
+        ctx.lineTo(cx + 11, cx);
+        ctx.lineTo(cx + 8, cx + 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "#666";
+        ctx.beginPath();
+        ctx.arc(cx, cx, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (intent === "scout") {
+        // Small rounded hull with antenna
+        roundRect(ctx, cx - 6, cx - 5, 12, 10, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#8a8a8a";
+        roundRect(ctx, cx - 4, cx - 3.5, 8, 7, 2);
+        ctx.fill();
+        ctx.fillStyle = "#666";
+        ctx.beginPath();
+        ctx.arc(cx, cx, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Antenna
+        ctx.strokeStyle = "#999";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, cx - 5);
+        ctx.lineTo(cx, cx - 10);
+        ctx.stroke();
+        ctx.fillStyle = "#aaa";
+        ctx.beginPath();
+        ctx.arc(cx, cx - 10, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        roundRect(ctx, cx - 7, cx - 5, 14, 10, 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
   }
 

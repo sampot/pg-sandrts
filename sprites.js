@@ -984,25 +984,199 @@ function drawBarracks(ctx, accent, accent2, flash, t) {
  * @param {number} hullH
  * @param {number} phase
  */
-function drawRollingTracks(ctx, s, hullW, hullH, phase) {
+/**
+ * Tint a previously-drawn sprite region with faction colors.
+ * Uses "color" blend mode to replace the base image color while preserving shape details.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x - sprite top-left x
+ * @param {number} y - sprite top-left y
+ * @param {number} w - sprite width
+ * @param {number} h - sprite height
+ * @param {string} color - main faction color (hex)
+ * @param {string} dark - dark faction color (hex)
+ */
+function tintSprite(ctx, x, y, w, h, color, dark) {
+  // Use overlay blend mode to apply faction colors that override the base image
+  const prevOp = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = "color";
+  try {
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, color);
+    grad.addColorStop(1, dark);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+  } finally {
+    ctx.globalCompositeOperation = prevOp;
+  }
+}
+
+/**
+ * Lighten a hex color by a given amount (0-1).
+ * @param {string} hex - hex color (#rrggbb)
+ * @param {number} amount - how much to lighten (0-1)
+ * @returns {string}
+ */
+function lightenColor(hex, amount) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const lr = Math.min(255, r + (255 - r) * amount) | 0;
+  const lg = Math.min(255, g + (255 - g) * amount) | 0;
+  const lb = Math.min(255, b + (255 - b) * amount) | 0;
+  return `#${lr.toString(16).padStart(2, "0")}${lg.toString(16).padStart(2, "0")}${lb.toString(16).padStart(2, "0")}`;
+}
+
+/**
+ * Darken a hex color by a given amount (0-1).
+ * @param {string} hex - hex color (#rrggbb)
+ * @param {number} amount - how much to darken (0-1)
+ * @returns {string}
+ */
+function darkenColor(hex, amount) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const dr = (r * (1 - amount)) | 0;
+  const dg = (g * (1 - amount)) | 0;
+  const db = (b * (1 - amount)) | 0;
+  return `#${dr.toString(16).padStart(2, "0")}${dg.toString(16).padStart(2, "0")}${db.toString(16).padStart(2, "0")}`;
+}
+
+/** Derive dark track rail color from faction ink */
+function darkenForTrack(ink) {
+  return darkenColor(ink, 0.55);
+}
+
+/** Derive light track pad color from faction ink */
+function lightenForTrack(ink) {
+  return `rgba(${parseInt(lightenColor(ink, 0.5).slice(1, 3), 16)}, ${parseInt(lightenColor(ink, 0.5).slice(3, 5), 16)}, ${parseInt(lightenColor(ink, 0.5).slice(5, 7), 16)}, 0.65)`;
+}
+
+/** Derive edge highlight from faction ink */
+function edgeForTrack(ink) {
+  return `rgba(${parseInt(lightenColor(ink, 0.7).slice(1, 3), 16)}, ${parseInt(lightenColor(ink, 0.7).slice(3, 5), 16)}, ${parseInt(lightenColor(ink, 0.7).slice(5, 7), 16)}, 0.2)`;
+}
+
+/**
+ * Draw intent-specific shape marker on the hull to identify tank type.
+ * Uses neutral colors so faction color is not the differentiator.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {string} intent
+ * @param {number} s - scale factor
+ * @param {number} hullW - sprite width
+ * @param {number} hullH - sprite height
+ */
+function drawIntentMarker(ctx, intent, s, hullW, hullH) {
+  const hw = (hullW * s) / 2;
+  const hh = (hullH * s) / 2;
+
+  if (intent === "assault") {
+    // Heavy armor plates on both sides
+    ctx.fillStyle = "rgba(80, 75, 70, 0.55)";
+    ctx.strokeStyle = "rgba(50, 45, 40, 0.7)";
+    ctx.lineWidth = 0.8;
+    const pw = hw * 0.3;
+    const ph = hh * 0.85;
+    // Left plate
+    ctx.fillRect(-hw + 1, -ph, pw, ph * 2);
+    ctx.strokeRect(-hw + 1, -ph, pw, ph * 2);
+    // Right plate
+    ctx.fillRect(hw - pw - 1, -ph, pw, ph * 2);
+    ctx.strokeRect(hw - pw - 1, -ph, pw, ph * 2);
+  } else if (intent === "intercept") {
+    // Angular shield fins on sides
+    ctx.fillStyle = "rgba(90, 85, 80, 0.5)";
+    ctx.strokeStyle = "rgba(50, 45, 40, 0.6)";
+    ctx.lineWidth = 0.8;
+    const finLen = hw * 0.25;
+    // Left fin
+    ctx.beginPath();
+    ctx.moveTo(-hw, -hh * 0.3);
+    ctx.lineTo(-hw - finLen, 0);
+    ctx.lineTo(-hw, hh * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right fin
+    ctx.beginPath();
+    ctx.moveTo(hw, -hh * 0.3);
+    ctx.lineTo(hw + finLen, 0);
+    ctx.lineTo(hw, hh * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (intent === "scout") {
+    // Antenna on top
+    ctx.strokeStyle = "rgba(140, 135, 130, 0.7)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, -hh * 0.5);
+    ctx.lineTo(0, -hh - 4);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(180, 175, 170, 0.8)";
+    ctx.beginPath();
+    ctx.arc(0, -hh - 4, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // air: no hull marker (handled as flyer)
+}
+
+/**
+ * Draw intent-specific marker on the barrel tip.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {string} intent
+ * @param {number} bs - barrel scale
+ * @param {number} barrelW - sprite width
+ * @param {number} barrelH - sprite height
+ */
+function drawBarrelMarker(ctx, intent, bs, barrelW, barrelH) {
+  const tipY = -(barrelH * bs) / 2;
+
+  if (intent === "assault") {
+    // Large muzzle brake (wide disc at barrel tip)
+    ctx.fillStyle = "rgba(60, 55, 50, 0.6)";
+    ctx.strokeStyle = "rgba(40, 35, 30, 0.7)";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.ellipse(0, tipY - 2, barrelW * bs * 0.5, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (intent === "intercept") {
+    // Barrel shroud rings
+    ctx.strokeStyle = "rgba(70, 65, 60, 0.5)";
+    ctx.lineWidth = 0.8;
+    for (const offset of [-6, -2, 2]) {
+      ctx.beginPath();
+      ctx.ellipse(0, tipY + offset, barrelW * bs * 0.35, 1.2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  // scout and air: no barrel marker (scout is already small, air is a flyer)
+}
+
+function drawRollingTracks(ctx, s, hullW, hullH, phase, ink) {
   const hw = (hullW * s) / 2;
   const hh = (hullH * s) / 2;
   const strip = Math.max(2.6, hw * 0.38);
   const link = 3.1;
   const ph = ((phase % link) + link) % link;
+  // Derive track colors from faction ink
+  const trackDark = darkenForTrack(ink);
+  const trackLight = lightenForTrack(ink);
+  const trackEdge = edgeForTrack(ink);
 
   for (const x0 of [-hw + 0.15, hw - strip - 0.15]) {
-    ctx.fillStyle = "#1c1814";
+    ctx.fillStyle = trackDark;
     ctx.fillRect(x0, -hh + 0.4, strip, hh * 2 - 0.8);
     for (let y = -hh - link + ph; y < hh + link; y += link) {
       // Light pad + dark gap = readable crawl at ~20px tank size
-      ctx.fillStyle = "rgba(210, 195, 155, 0.7)";
+      ctx.fillStyle = trackLight;
       ctx.fillRect(x0 + 0.4, y, strip - 0.8, link * 0.52);
       ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
       ctx.fillRect(x0 + 0.4, y + link * 0.52, strip - 0.8, link * 0.28);
     }
     // Outer edge highlight so rails read against sand
-    ctx.fillStyle = "rgba(255, 240, 200, 0.18)";
+    ctx.fillStyle = trackEdge;
     ctx.fillRect(x0 < 0 ? x0 : x0 + strip - 0.6, -hh + 0.4, 0.6, hh * 2 - 0.8);
   }
 }
@@ -1191,41 +1365,146 @@ export function drawUnit(ctx, u, game) {
     // Native hull ~75px; stay clearly smaller than buildings (~26–32px)
     const scout = u.intent === "scout";
     const s = scout ? 0.24 : 0.28;
-    ctx.drawImage(hull, (-hull.width * s) / 2, (-hull.height * s) / 2, hull.width * s, hull.height * s);
+    const hx = (-hull.width * s) / 2;
+    const hy = (-hull.height * s) / 2;
+    const hw = hull.width * s;
+    const hh = hull.height * s;
+    ctx.drawImage(hull, hx, hy, hw, hh);
+    // Tint hull to faction color so friend/foe is clear
+    tintSprite(ctx, hx, hy, hw, hh, faction?.ink ?? "#888", faction?.inkDark ?? "#444");
     // Rolling tread pads over solid side rails
     const prevAlpha = ctx.globalAlpha;
     ctx.globalAlpha = (u.flash > 0 ? 0.85 : 1) * prevAlpha;
-    drawRollingTracks(ctx, s, hull.width, hull.height, u.trackOff || 0);
+    drawRollingTracks(ctx, s, hull.width, hull.height, u.trackOff || 0, faction?.ink ?? "#888");
     ctx.globalAlpha = prevAlpha;
+    // Intent-specific shape marker (drawn in hull-local space, facing up)
+    drawIntentMarker(ctx, u.intent, s, hull.width, hull.height);
     ctx.restore();
     if (barrel) {
       ctx.save();
       ctx.rotate(u.aim + Math.PI / 2);
       const bs = scout ? 0.22 : 0.26;
       const kick = u.muzzle > 0 ? 1 : 0;
-      ctx.drawImage(
-        barrel,
-        (-barrel.width * bs) / 2,
-        (-barrel.height * bs) / 2 - 1 - kick,
-        barrel.width * bs,
-        barrel.height * bs,
-      );
+      const bx = (-barrel.width * bs) / 2;
+      const by = (-barrel.height * bs) / 2 - 1 - kick;
+      const bw = barrel.width * bs;
+      const bh = barrel.height * bs;
+      ctx.drawImage(barrel, bx, by, bw, bh);
+      // Tint barrel to faction color
+      tintSprite(ctx, bx, by, bw, bh, faction?.ink ?? "#888", faction?.inkDark ?? "#444");
+      // Barrel tip marker for intent identification
+      drawBarrelMarker(ctx, u.intent, bs, barrel.width, barrel.height);
       ctx.restore();
     }
   } else {
-    // Fallback silhouette
-    const body = faction?.unit ?? "#888";
-    const dark = faction?.inkDark ?? "#444";
+    // Fallback silhouette — shape varies by intent, color uses faction
     ctx.rotate(u.facing);
-    ctx.fillStyle = u.flash > 0 ? "#fff" : dark;
-    roundRect(ctx, -7, -5.5, 14, 11, 2);
-    ctx.fill();
-    ctx.fillStyle = u.flash > 0 ? "#efe" : body;
-    roundRect(ctx, -5.5, -4, 11, 8, 1.5);
-    ctx.fill();
-    ctx.rotate(u.aim - u.facing);
-    ctx.fillStyle = "#222";
-    ctx.fillRect(0, -1.5, 9, 3);
+    const flash = u.flash > 0;
+    const body = faction?.ink ?? "#888";
+    const dark = faction?.inkDark ?? "#444";
+    const light = faction?.unit ?? "#aaa";
+    if (u.intent === "assault") {
+      // Heavy boxy hull with armor plates
+      roundRect(ctx, -8, -6, 16, 12, 1);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fill();
+      ctx.strokeStyle = flash ? "#fff" : "#222";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      // Armor plate overlays
+      ctx.fillStyle = flash ? "#efe" : body;
+      ctx.fillRect(-7, -5, 4, 10);
+      ctx.fillRect(3, -5, 4, 10);
+      ctx.fillRect(-3, -4, 6, 8);
+      // Heavy turret
+      ctx.fillStyle = flash ? "#efe" : light;
+      roundRect(ctx, -4.5, -4.5, 9, 9, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.rotate(u.aim - u.facing);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fillRect(0, -2.2, 11, 4.4);
+    } else if (u.intent === "intercept") {
+      // Angular hull with shield fins
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.strokeStyle = flash ? "#fff" : "#222";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-6, -7);
+      ctx.lineTo(6, -7);
+      ctx.lineTo(8, 0);
+      ctx.lineTo(6, 7);
+      ctx.lineTo(-6, 7);
+      ctx.lineTo(-8, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Shield fins on sides
+      ctx.fillStyle = flash ? "#efe" : body;
+      ctx.beginPath();
+      ctx.moveTo(-8, -3);
+      ctx.lineTo(-11, 0);
+      ctx.lineTo(-8, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(8, -3);
+      ctx.lineTo(11, 0);
+      ctx.lineTo(8, 3);
+      ctx.closePath();
+      ctx.fill();
+      // Turret
+      ctx.fillStyle = flash ? "#efe" : light;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.rotate(u.aim - u.facing);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fillRect(0, -1.8, 10, 3.6);
+    } else if (u.intent === "scout") {
+      // Small rounded hull
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.strokeStyle = flash ? "#fff" : "#222";
+      ctx.lineWidth = 1.2;
+      roundRect(ctx, -6, -5, 12, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = flash ? "#efe" : body;
+      roundRect(ctx, -4, -3.5, 8, 7, 2);
+      ctx.fill();
+      // Turret
+      ctx.fillStyle = flash ? "#efe" : light;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.rotate(u.aim - u.facing);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fillRect(0, -1.2, 8, 2.4);
+      // Antenna
+      ctx.strokeStyle = flash ? "#fff" : light;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -3.5);
+      ctx.lineTo(0, -9);
+      ctx.stroke();
+      ctx.fillStyle = flash ? "#fff" : light;
+      ctx.beginPath();
+      ctx.arc(0, -9, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Generic fallback
+      roundRect(ctx, -7, -5.5, 14, 11, 2);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fill();
+      ctx.fillStyle = flash ? "#efe" : body;
+      roundRect(ctx, -5.5, -4, 11, 8, 1.5);
+      ctx.fill();
+      ctx.rotate(u.aim - u.facing);
+      ctx.fillStyle = flash ? "#fff" : dark;
+      ctx.fillRect(0, -1.5, 9, 3);
+    }
   }
 
   if (u.muzzle > 0) {
@@ -1272,12 +1551,18 @@ function drawFlyer(ctx, u, game) {
   if (plane) {
     // Space Shooter ships ~200px → ~38px on field
     const s = Math.min(0.2, 38 / Math.max(plane.width, plane.height));
+    const px = (-plane.width * s) / 2;
+    const py = (-plane.height * s) / 2;
+    const pw = plane.width * s;
+    const ph = plane.height * s;
     ctx.shadowColor = accent;
     ctx.shadowBlur = 8;
-    ctx.drawImage(plane, (-plane.width * s) / 2, (-plane.height * s) / 2, plane.width * s, plane.height * s);
+    ctx.drawImage(plane, px, py, pw, ph);
     ctx.shadowBlur = 0;
+    // Tint to faction color
+    tintSprite(ctx, px, py, pw, ph, faction?.ink ?? "#888", faction?.inkDark ?? "#444");
   } else {
-    ctx.fillStyle = faction?.unit ?? "#d4a017";
+    ctx.fillStyle = faction?.ink ?? "#d4a017";
     ctx.beginPath();
     ctx.moveTo(0, -18);
     ctx.lineTo(14, 10);

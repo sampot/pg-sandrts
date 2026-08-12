@@ -6650,12 +6650,32 @@ export class SandFrontGame {
    * Drop combat chase if target is outside rally／guard／scout leash.
    * Standby units auto-defend units inside the leash; no pad／HQ sightseeing.
    * Explore: opportunity fire only — never park on a distant building lock.
+   * No-directive standby: self-defence only within gun range — never pursue.
    * @param {Unit} u
    */
   _cmdApplyLeash(u) {
     const dir = u.directive;
-    if (!dir) return;
     if (u.targetId == null) return;
+
+    if (!dir) {
+      // No-directive standby: self-defence only. Never pursue beyond gun range,
+      // never target buildings (no HQ／pad sightseeing). Only engage visible
+      // enemy units that are already within weapon reach.
+      if (u.targetKind === "building") {
+        u.targetId = null;
+        u.targetKind = null;
+        u.retargetT = 0;
+        return;
+      }
+      const tgt = this._resolveTarget(u);
+      if (!tgt) return;
+      if (Math.hypot(tgt.x - u.x, tgt.y - u.y) > u.range * 1.25) {
+        u.targetId = null;
+        u.targetKind = null;
+        u.retargetT = 0;
+      }
+      return;
+    }
 
     if (dir.kind === "scout") {
       // Fog peel: no building sightseeing; units only while in／near gun range.
@@ -6999,6 +7019,7 @@ export class SandFrontGame {
         ? u.directive.targetId
         : null;
     const standby = this._cmdIsStandby(u);
+    const noDir = !u.directive;
     const exploring = u.directive?.kind === "scout";
 
     // Units: live contact only. Buildings: sticky intel (scouted) OK.
@@ -7008,6 +7029,8 @@ export class SandFrontGame {
       if (u.domain !== "air" && o.domain === "air") continue;
       if (!this._sideSeesNow(u.side, o.x, o.y)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
+      // No-directive standby: self-defence only — ignore contacts beyond gun range.
+      if (noDir && d > u.range * 1.25) continue;
       // Explore: only engage contacts near the flight／march path.
       if (exploring && d > u.range * 1.6) continue;
       let value = this._strategicValue(u.intent, "unit", null, o);
