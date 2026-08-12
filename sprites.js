@@ -185,19 +185,6 @@ export function drawBackground(ctx, game) {
     }
   }
 
-  // Soft play-grid only on walkable sand (never cuts raised terrain)
-  ctx.strokeStyle = "rgba(80, 50, 20, 0.06)";
-  ctx.lineWidth = 1;
-  for (let r = r0; r <= r1; r++) {
-    for (let c = c0; c <= c1; c++) {
-      if (game.height?.[r * COLS + c] >= 1) continue;
-      if (!game.isRevealed(c, r)) continue;
-      const x = c * CELL;
-      const y = r * CELL;
-      ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
-    }
-  }
-
   // Zone labels (own always; foes only if revealed)
   ctx.font = "700 13px system-ui, sans-serif";
   ctx.textAlign = "center";
