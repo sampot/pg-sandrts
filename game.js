@@ -7158,16 +7158,6 @@ export class SandFrontGame {
     const len = Math.hypot(dx, dy) || 1;
     let ax = dx / len;
     let ay = dy / len;
-    for (const o of this.units) {
-      if (o === u || o.hp <= 0 || o.domain !== "air") continue;
-      const ddx = u.x - o.x;
-      const ddy = u.y - o.y;
-      const d = Math.hypot(ddx, ddy) || 0.01;
-      if (d < 22) {
-        ax += (ddx / d) * 0.55;
-        ay += (ddy / d) * 0.55;
-      }
-    }
     const al = Math.hypot(ax, ay) || 1;
     const nx = ax / al;
     const ny = ay / al;
