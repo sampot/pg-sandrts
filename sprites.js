@@ -213,7 +213,8 @@ export function drawBackground(ctx, game) {
       game.isRevealed(Math.floor((z.c0 + z.c1) / 2), Math.floor((z.r0 + z.r1) / 2));
     if (!known) continue;
     ctx.fillStyle = hexAlpha(f.inkDark, f.alive ? 0.7 : 0.3);
-    ctx.fillText(f.alive ? f.name : `${f.name}×`, cx, cy);
+    // Offset: down 17px, left 14px from center
+    ctx.fillText(f.alive ? f.name : `${f.name}×`, cx - 14, cy + 17);
   }
 
   ctx.restore();

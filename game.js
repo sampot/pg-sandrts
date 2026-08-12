@@ -3592,23 +3592,23 @@ export class SandFrontGame {
           ? 2.6
           : effectiveP === "rusher"
             ? 3.4
-            : 3.0
-        : effectiveP === "turtle"
-          ? 3.8
-          : effectiveP === "rusher"
-            ? 5.2
-            : 4.2;
-      const raidBase = hungry
-        ? effectiveP === "turtle"
-          ? 16
-          : effectiveP === "rusher"
-            ? 11
-            : 13
-        : effectiveP === "turtle"
-          ? 12
-          : effectiveP === "rusher"
-            ? 6.5
-            : 9;
+             : 3.0
+         : effectiveP === "turtle"
+           ? 4.2
+           : effectiveP === "rusher"
+             ? 3.8
+             : 4.0;
+       const raidBase = hungry
+         ? effectiveP === "turtle"
+           ? 18
+           : effectiveP === "rusher"
+             ? 9
+             : 12
+         : effectiveP === "turtle"
+           ? 14
+           : effectiveP === "rusher"
+             ? 5.2
+             : 8;
       const hostMulB = isYouHosted ? 0.55 : 1;
       const hostMulR = isYouHosted ? 0.5 : 1;
 
@@ -3641,7 +3641,7 @@ export class SandFrontGame {
     const home = this._homePoint(side);
     const f = this.factions[side];
     const brain = f?.brain;
-    const rad = f?.personality === "turtle" ? 260 : f?.personality === "rusher" ? 180 : 220;
+       const rad = f?.personality === "turtle" ? 320 : f?.personality === "rusher" ? 210 : 260;
     const now = this.units.some(
       (u) => u.side !== side && u.hp > 0 && Math.hypot(u.x - home.x, u.y - home.y) < rad,
     );
@@ -3662,17 +3662,21 @@ export class SandFrontGame {
    * @param {Building} obj
    */
   _cmdObjectiveDefense(obj) {
-    let score = obj.kind === "hq" ? 1.5 : obj.kind === "barracks" ? 0.8 : 0.3;
+    let score = obj.kind === "hq" ? 2.0 : obj.kind === "barracks" ? 1.2 : 0.5;
+    // Bonus for built buildings (not under construction) - harder to take early
+    if (!obj.buildLeft || obj.buildLeft <= 0) score += 0.3;
     for (const b of this.buildings) {
       if (b.side !== obj.side || b.hp <= 0) continue;
       if (b.kind !== "turret" && b.kind !== "silo") continue;
+      // Skip defenses that are under construction
+      if (b.buildLeft && b.buildLeft > 0) continue;
       const d = Math.hypot(b.x - obj.x, b.y - obj.y);
-      if (d < 150) score += b.kind === "turret" ? 1.6 : 0.7;
+      if (d < 150) score += b.kind === "turret" ? 2.0 : 1.1;
     }
     for (const u of this.units) {
       if (u.side !== obj.side || u.hp <= 0) continue;
       const d = Math.hypot(u.x - obj.x, u.y - obj.y);
-      if (d < 130) score += u.domain === "air" ? 0.5 : 0.9;
+      if (d < 130) score += u.domain === "air" ? 0.7 : 1.2;
     }
     return score;
   }
@@ -3739,7 +3743,16 @@ export class SandFrontGame {
     const f = this.factions[side];
     const brain = f?.brain;
     const home = this._homePoint(side);
-    const waveDps = this._cmdWaveDps(side, brain);
+   const waveDps = this._cmdWaveDps(side, brain);
+   
+   // Find the most effective unit type for this side's current wave
+   let bestUnitIntent = "assault";
+   const waveIds = brain?.waveIds ?? [];
+   if (waveIds.length > 0) {
+     const firstUnit = this.units.find(u => waveIds.includes(u.id));
+     if (firstUnit) bestUnitIntent = firstUnit.intent;
+   }
+    
     /** @type {Building | null} */
     let best = null;
     let bestScore = Infinity;
@@ -3748,23 +3761,53 @@ export class SandFrontGame {
       if (!this._sideKnowsWorld(side, b.x, b.y)) continue;
       if (brain && (brain.objCoolUntil[b.id] ?? 0) > this.time) continue;
       const d = Math.hypot(b.x - home.x, b.y - home.y);
-      let value = this._strategicValue("assault", "building", b.kind, null);
+      let value = this._strategicValue(bestUnitIntent, "building", b.kind, null);
+      
+      // Dynamic value adjustments based on game state
+      // Extractors become more valuable if enemy has many (income denial)
+      const extractorCount = this.buildings.filter(
+        x => x.side === b.side && x.kind === "extractor" && x.hp > 0
+      ).length;
+      if (b.kind === "extractor" && extractorCount >= 3) value *= 1.25;
+      
+      // Prioritize buildings under construction (easy targets to finish off)
+      if (b.buildLeft > 0) {
+        value *= 1.4; // Building under construction is a high-priority target
+        const hpRatio = b.buildLeft / b.buildMax;
+        if (hpRatio < 0.5) value *= 1.3; // Nearly finished = even more important
+      }
+      
       const fails = brain?.objFails[b.id] ?? 0;
       if (fails > 0) value *= Math.max(0.35, 1 - fails * 0.22);
+      
       // After a wipe on one seat, prefer probing a different enemy.
       if (brain?.lastFailSide != null && b.side === brain.lastFailSide && fails > 0) {
         value *= 0.55;
       } else if (brain?.lastFailSide != null && b.side !== brain.lastFailSide) {
         value *= 1.35;
       }
+      
       const def = this._cmdObjectiveDefense(b);
+      
       // Scale defense penalty by wave DPS: small waves should avoid turret nests,
       // large waves can take on defended targets.
-      value /= 1 + def * (0.12 + 0.12 / Math.max(1, waveDps));
+      // Adjusted: use less aggressive scaling for smaller waves
+      const waveFactor = Math.max(1, waveDps);
+      value /= 1 + def * (0.08 + 0.08 / waveFactor);
+      
       // Vulnerable target bonus: nearly-dead buildings are worth finishing first.
       const hpRatio = b.hp / b.maxHp;
-      if (hpRatio < 0.4) value *= 1.3;
-      const score = this._threatScore(d, value) + fails * 8 + def * 2.5;
+      if (hpRatio < 0.4) value *= 1.5;  // Increased from 1.3
+      
+      const score = this._threatScore(d, value) + fails * 8 + def * 2.0;
+      
+      // Bonus for buildings that threaten ourHQ or current position
+      const threatToUs = Math.hypot(b.x - home.x, b.y - home.y) < 200 ? 1.15 : 1.0;
+      if (b.kind === "turret" || b.kind === "silo") {
+        // Turrets/silos nearHQ are high priority threats
+        value *= threatToUs;
+      }
+      
       if (score < bestScore) {
         bestScore = score;
         best = b;
@@ -4203,7 +4246,9 @@ export class SandFrontGame {
       // 0 bar→2, 1→4, 2→6, 3→8 … up to WAVE_MAX.
       need = Math.min(WAVE_MAX, 2 + nBar * 2);
       if (f.personality === "turtle") need = Math.min(WAVE_MAX, need + 1);
-      if (f.personality === "rusher") need = Math.max(2, need - 1);
+      if (f.personality === "rusher") {
+        need = Math.min(WAVE_MAX, need + 1); // Rusher Sends larger waves
+      }
       const obj =
         (brain.objectiveId != null
           ? this.buildings.find((b) => b.id === brain.objectiveId && b.hp > 0) || null
@@ -4211,7 +4256,7 @@ export class SandFrontGame {
       if (obj) {
         const def = this._cmdObjectiveDefense(obj);
         // Don't lemming a 2-tank wave into a turret nest.
-        need = Math.min(WAVE_MAX, Math.max(need, Math.ceil(def + 0.5)));
+        need = Math.min(WAVE_MAX, Math.max(need, Math.ceil(def * 0.9)));
         if (brain.consecFails > 0) need = Math.min(WAVE_MAX, need + 1);
       }
     }
@@ -6169,7 +6214,10 @@ export class SandFrontGame {
    * @param {number} value
    */
   _threatScore(d, value) {
-    return (d + TARGET_DIST_BIAS) / Math.max(0.5, value);
+    // Stronger distance penalty for close targets to prevent Rusher AI from spreading too thin
+    // Weaker distance penalty for distant targets so they're still viable if high value
+    const distFactor = Math.max(1, Math.log(d + 20));
+    return (d * 0.4 + TARGET_DIST_BIAS) / Math.max(0.5, value);
   }
 
   /**
@@ -7014,15 +7062,18 @@ export class SandFrontGame {
     let kind = null;
     let curScore = Infinity;
 
-    const strikeId =
-      u.directive?.kind === "strike" && u.directive.targetKind === "building"
-        ? u.directive.targetId
-        : null;
-    const standby = this._cmdIsStandby(u);
-    const noDir = !u.directive;
-    const exploring = u.directive?.kind === "scout";
+     const strikeId =
+       u.directive?.kind === "strike" && u.directive.targetKind === "building"
+         ? u.directive.targetId
+         : null;
+     const standby = this._cmdIsStandby(u);
+     const noDir = !u.directive;
+     const exploring = u.directive?.kind === "scout";
+     
+     // Pre-compute home point for targeting near-HQ buildings
+     const home = this._homePoint(u.side);
 
-    // Units: live contact only. Buildings: sticky intel (scouted) OK.
+     // Units: live contact only. Buildings: sticky intel (scouted) OK.
     for (const o of this.units) {
       if (o.side === u.side || o.hp <= 0) continue;
       // Ground tanks cannot engage aircraft.
@@ -7036,41 +7087,64 @@ export class SandFrontGame {
       let value = this._strategicValue(u.intent, "unit", null, o);
       // Standby auto-defend: prefer nearby threats (leash clears far ones).
       if (standby) value *= 1.15;
-      // Threat proximity: enemies within weapon range get a priority bump so
-      // units don't walk past a shooter to chase a distant building.
-      if (d <= u.range) value *= 1.5;
+       // Threat proximity: enemies within weapon range get a BIG priority bump so
+       // units don't walk past a shooter to chase a distant building.
+       if (d <= u.range * 0.8) value *= 2.2;  // Increased from 1.5
+       if (d <= u.range) value *= 1.5;
+       
+       // Add proximity threat bonus for units near HQ (defensive priority)
+       const distToHQ = Math.hypot(o.x - home.x, o.y - home.y);
+       if (distToHQ < 200 && d < u.range * 1.2) value *= 1.3;
+      
       // Intercept: bonus to enemies near own units (help allies in combat).
-      if (u.intent === "intercept" && d < 160 && this._unitNearAlly(o, u.side)) value *= 1.25;
+      if (u.intent === "intercept" && d < 160 && this._unitNearAlly(o, u.side)) value *= 1.45;
+      
+      // High-value units priority boost for intercept
+      if (u.intent === "intercept" && o.domain === "air") value *= 1.25;
+      
       // Wave spread-fire: deprioritize targets already engaged by sibling wave
       // members so DPS isn't wasted on overkill. Only applies to active strike waves.
       if (u.dispatched) {
-        const engaged = this._waveEngagedCount(u, o.id);
-        if (engaged > 0) value *= Math.max(0.45, 1 - engaged * 0.35);
-      }
-      const s = this._threatScore(d, value);
-      if (cur && u.targetKind === "unit" && o.id === u.targetId) curScore = s;
-      if (s < bestScore) {
-        bestScore = s;
-        best = o;
-        kind = "unit";
-      }
-    }
-    // Standby／explore: never acquire buildings — peel fog; shoot on the move only.
-    if (!standby && !exploring) {
-      for (const b of this.buildings) {
-        if (b.side === u.side || b.hp <= 0) continue;
-        if (!this._sideKnowsWorld(u.side, b.x, b.y)) continue;
-        const d = Math.hypot(b.x - u.x, b.y - u.y);
-        let value = this._strategicValue(u.intent, "building", b.kind, null);
-        // Command strike objective outranks local pad chaff.
-        if (strikeId != null && b.id === strikeId) value *= 2.8;
-        // Wave spread-fire on buildings: deprioritize structures already being
-        // shot at by sibling wave members to avoid over-concentrating fire.
-        if (u.dispatched && b.id !== strikeId) {
-          const engaged = this._waveEngagedCount(u, b.id);
-          if (engaged > 0) value *= Math.max(0.5, 1 - engaged * 0.3);
-        }
-        const s = this._threatScore(d, value);
+         const engaged = this._waveEngagedCount(u, o.id);
+         if (engaged > 0) value *= Math.max(0.45, 1 - engaged * 0.35);
+       }
+       const s = this._threatScore(d, value);
+       if (cur && u.targetKind === "unit" && o.id === u.targetId) curScore = s;
+       if (s < bestScore) {
+         bestScore = s;
+         best = o;
+         kind = "unit";
+       }
+     }
+     // Standby／explore: never acquire buildings — peel fog; shoot on the move only.
+     if (!standby && !exploring) {
+       for (const b of this.buildings) {
+         if (b.side === u.side || b.hp <= 0) continue;
+         if (!this._sideKnowsWorld(u.side, b.x, b.y)) continue;
+         const d = Math.hypot(b.x - u.x, b.y - u.y);
+         let value = this._strategicValue(u.intent, "building", b.kind, null);
+         
+         // Command strike objective outranks local pad chaff.
+         if (strikeId != null && b.id === strikeId) value *= 3.2;
+         
+         // Priority boost for buildings under construction (easy targets to finish off)
+         if (b.buildLeft > 0) {
+           value *= 1.5;
+           const hpRatio = b.buildLeft / b.buildMax;
+           if (hpRatio < 0.5) value *= 1.4; // Nearly finished
+         }
+         
+         // Buildings near HQ are higher priority threats (esp turrets/silos)
+         const distToHQ = Math.hypot(b.x - home.x, b.y - home.y);
+         if ((b.kind === "turret" || b.kind === "silo") && distToHQ < 200) value *= 1.35;
+         
+         // Wave spread-fire on buildings: deprioritize structures already being
+         // shot at by sibling wave members to avoid over-concentrating fire.
+         if (u.dispatched && b.id !== strikeId) {
+           const engaged = this._waveEngagedCount(u, b.id);
+           if (engaged > 0) value *= Math.max(0.5, 1 - engaged * 0.3);
+         }
+         const s = this._threatScore(d, value);
         if (cur && u.targetKind === "building" && b.id === u.targetId) curScore = s;
         if (s < bestScore) {
           bestScore = s;
