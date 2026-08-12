@@ -58,7 +58,14 @@ function loadOne(rel) {
       resolve();
     };
     img.onerror = () => resolve();
-    img.src = `./assets/${rel}`;
+    
+    // Get base path from script URL to handle subdirectory deployments
+    const scriptUrl = (typeof document !== "undefined" && document.currentScript)
+      ? document.currentScript.src
+      : "";
+    const basePath = scriptUrl ? new URL(".", scriptUrl).href : "./";
+    
+    img.src = `${basePath}assets/${rel}`;
   });
 }
 

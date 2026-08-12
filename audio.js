@@ -49,6 +49,13 @@ export class SandAudio {
       this._loadPromise = Promise.resolve();
       return this._loadPromise;
     }
+    
+    // Get base path from script URL to handle subdirectory deployments
+    const scriptUrl = (typeof document !== "undefined" && document.currentScript)
+      ? document.currentScript.src
+      : "";
+    const basePath = scriptUrl ? new URL(".", scriptUrl).href : "./";
+    
     /** @type {Record<string, string[]>} */
     const manifest = {
       shootUnit: ["thrusterFire_000.ogg", "thrusterFire_001.ogg", "thrusterFire_002.ogg"],
@@ -57,7 +64,6 @@ export class SandAudio {
         "thrusterFire_002.ogg",
         "thrusterFire_003.ogg",
         "thrusterFire_004.ogg",
-        "laserLarge_003.ogg",
       ],
       shootAlt: ["laserSmall_000.ogg", "laserSmall_001.ogg", "laserSmall_002.ogg"],
       hit: [
@@ -90,7 +96,7 @@ export class SandAudio {
         /** @type {AudioBuffer[]} */
         const bufs = [];
         for (const f of files) {
-          const buf = await this._fetchBuffer(`./assets/sfx/${f}`);
+          const buf = await this._fetchBuffer(`${basePath}assets/sfx/${f}`);
           if (buf) bufs.push(buf);
         }
         if (bufs.length) this.banks[bank] = bufs;
