@@ -1560,8 +1560,6 @@ function drawFlyer(ctx, u, game) {
     ctx.shadowBlur = 8;
     ctx.drawImage(plane, px, py, pw, ph);
     ctx.shadowBlur = 0;
-    // Tint to faction color
-    tintSprite(ctx, px, py, pw, ph, faction?.ink ?? "#888", faction?.inkDark ?? "#444");
   } else {
     ctx.fillStyle = faction?.ink ?? "#d4a017";
     ctx.beginPath();
