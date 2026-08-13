@@ -3753,13 +3753,20 @@ export class SandFrontGame {
      if (firstUnit) bestUnitIntent = firstUnit.intent;
    }
     
+    // HQ is always the top priority if its location is known - force select it
+    for (const b of this.buildings) {
+      if (b.side !== side && b.kind === "hq" && b.hp > 0 && this._sideKnowsWorld(side, b.x, b.y)) {
+        return b;
+      }
+    }
     /** @type {Building | null} */
     let best = null;
     let bestScore = Infinity;
     for (const b of this.buildings) {
       if (b.side === side || b.hp <= 0 || b.kind === "pad") continue;
       if (!this._sideKnowsWorld(side, b.x, b.y)) continue;
-      if (brain && (brain.objCoolUntil[b.id] ?? 0) > this.time) continue;
+      // HQ is always prioritized - never blacklist it even if previous attacks failed
+      if (brain && b.kind !== "hq" && (brain.objCoolUntil[b.id] ?? 0) > this.time) continue;
       const d = Math.hypot(b.x - home.x, b.y - home.y);
       let value = this._strategicValue(bestUnitIntent, "building", b.kind, null);
       
@@ -3777,23 +3784,37 @@ export class SandFrontGame {
         if (hpRatio < 0.5) value *= 1.3; // Nearly finished = even more important
       }
       
+      // HQ gets special priority - minimize failure penalty to ensure it's always targeted
       const fails = brain?.objFails[b.id] ?? 0;
-      if (fails > 0) value *= Math.max(0.35, 1 - fails * 0.22);
-      
-      // After a wipe on one seat, prefer probing a different enemy.
-      if (brain?.lastFailSide != null && b.side === brain.lastFailSide && fails > 0) {
-        value *= 0.55;
-      } else if (brain?.lastFailSide != null && b.side !== brain.lastFailSide) {
-        value *= 1.35;
+      if (b.kind === "hq") {
+        // HQ: very small penalty for failures, never avoid due to cooldown
+        value *= Math.max(0.7, 1 - fails * 0.05);
+        // Never blacklist HQ
+      } else {
+        if (fails > 0) value *= Math.max(0.35, 1 - fails * 0.22);
+        
+        // After a wipe on one seat, prefer probing a different enemy.
+        if (brain?.lastFailSide != null && b.side === brain.lastFailSide && fails > 0) {
+          value *= 0.55;
+        } else if (brain?.lastFailSide != null && b.side !== brain.lastFailSide) {
+          value *= 1.35;
+        }
       }
       
       const def = this._cmdObjectiveDefense(b);
+      
+      // HQ gets special priority - ignore defense penalties and make it the top target
+      if (b.kind === "hq") {
+        value *= 0.12; // Make HQ extremely valuable (lower score = better target)
+        // For HQ, use minimal defense value to ensure it's targeted
+      }
       
       // Scale defense penalty by wave DPS: small waves should avoid turret nests,
       // large waves can take on defended targets.
       // Adjusted: use less aggressive scaling for smaller waves
       const waveFactor = Math.max(1, waveDps);
-      value /= 1 + def * (0.08 + 0.08 / waveFactor);
+      // Apply defense penalty to non-HQ targets only (HQ defense is ignored)
+      value /= 1 + (b.kind === "hq" ? 0 : def) * (0.08 + 0.08 / waveFactor);
       
       // Vulnerable target bonus: nearly-dead buildings are worth finishing first.
       const hpRatio = b.hp / b.maxHp;
@@ -3977,6 +3998,8 @@ export class SandFrontGame {
     const f = this.factions[side];
     const brain = f?.brain;
     if (!brain) return;
+    // HQ is always prioritized - never add to failure blacklist
+    if (obj.kind === "hq") return;
     const n = (brain.objFails[obj.id] ?? 0) + 1;
     brain.objFails[obj.id] = n;
     brain.objCoolUntil[obj.id] = this.time + 28 + n * 18;
